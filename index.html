@@ -190,6 +190,14 @@
   .nextcard .mid{ font-family:var(--display); font-weight:900; color:var(--steel); font-size:16px; padding:0 4px; }
   .nextcard .ha{ font-size:10px; color:var(--amber); letter-spacing:.2em; text-transform:uppercase; }
 
+  /* keeper stat tiles */
+  .keepcard{ display:grid; grid-template-columns:repeat(auto-fit,minmax(92px,1fr)); gap:8px; }
+  #s-end .keepcard{ margin-bottom:14px; }
+  .stat{ background:var(--panel); border:1px solid #1c2650; border-radius:10px; padding:9px 6px; text-align:center; }
+  .stat .v{ font-family:var(--display); font-weight:900; font-size:22px; line-height:1; color:var(--chalk); }
+  .stat .k{ font-family:var(--mono); font-size:9px; letter-spacing:.14em; text-transform:uppercase; color:var(--steel); margin-top:5px; }
+  .stat.rating .v{ color:var(--amber); text-shadow:0 0 12px rgba(255,207,92,.4); }
+
   .tablewrap{ background:var(--panel); border:1px solid #1c2650; border-radius:12px; overflow:hidden; }
   table.league{ width:100%; border-collapse:collapse; font-size:12px; }
   table.league th, table.league td{ padding:7px 6px; text-align:center; }
@@ -338,6 +346,7 @@
       </div>
       <div class="body">
         <div class="nextcard" id="nextcard"></div>
+        <div class="keepcard" id="keepcard"></div>
         <div class="tablewrap">
           <table class="league">
             <thead>
@@ -393,6 +402,7 @@
       </div>
       <div class="body">
         <div class="champ"><div class="k">Champions</div><div class="n glow-cyan" id="champ-name">—</div></div>
+        <div class="keepcard" id="end-keepcard"></div>
         <div class="tablewrap">
           <table class="league">
             <thead>
@@ -493,7 +503,39 @@
     fixtures:[],     // fixtures[week] = [ [home,away], ... ]
     week:0,          // 0-based
     match:null,
+    kp:null,         // season keeper stats (see freshKeeper)
   };
+
+  /* ---------- keeper (goalkeeper) season stats ---------- */
+  function freshKeeper(){ return { faced:0, saves:0, conceded:0, clean:0, matches:0, best:0 }; }
+  function sanitizeKeeper(k){
+    const f=freshKeeper();
+    if(k && typeof k==="object"){
+      for(const key of ["faced","saves","conceded","clean","matches","best"]) f[key]=Math.max(0, k[key]|0);
+    }
+    return f;
+  }
+  // a football-style out-of-10 rating driven by save rate, nudged by clean sheets
+  function keeperRating(k){
+    if(!k || !k.faced) return 6.0;
+    const pct=k.saves/k.faced;
+    const cleanBonus=k.matches? (k.clean/k.matches)*0.6 : 0;
+    return clamp(4.3 + pct*5.2 + cleanBonus, 1, 10);
+  }
+  function statTile(v,label,cls){
+    return `<div class="stat ${cls||''}"><div class="v">${v}</div><div class="k">${label}</div></div>`;
+  }
+  function renderKeeper(elId){
+    const k=G.kp||freshKeeper();
+    const pct=k.faced? Math.round(k.saves/k.faced*100):0;
+    $(elId).innerHTML =
+      statTile(k.matches,"Apps")+
+      statTile(k.faced,"Shots faced")+
+      statTile(pct+"%","Save rate")+
+      statTile(k.clean,"Clean sheets")+
+      statTile(k.best,"Best streak")+
+      statTile(keeperRating(k).toFixed(1),"Rating","rating");
+  }
 
   /* ---------- helpers ---------- */
   const $ = id => document.getElementById(id);
@@ -805,6 +847,7 @@
         <div class="side">${crestSVG(opp,34)}<span class="nm">${opp.name}</span></div>
       </div>
       <div class="ha">${home?"Home fixture":"Away fixture"} · Threat: ${threatLabel(opp.strength)}</div>`;
+    renderKeeper("keepcard");
     renderTable("table-body");
   }
 
@@ -839,6 +882,7 @@
     phase:"idle",         // idle | windup | flight | resolve | done
     tPhase:0,             // ms elapsed in current phase
     shot:0, shots:5,
+    mFaced:0, mSaves:0, mConceded:0,   // this match's keeper tallies
     homeGoals:0, awayGoals:0,
     homeIsMe:true,
     oppId:null,
@@ -898,6 +942,7 @@
     // higher tiers and stronger takers aim for the corners instead of the middle
     M.cornerBias = clamp((G.diff.bars-1)/3*0.55 + sp*0.5, 0, 1);
     M.shot=0; M.homeGoals=0; M.awayGoals=0; M.streak=0;
+    M.mFaced=0; M.mSaves=0; M.mConceded=0;
     M.particles=[]; M.trail=[];
     M.phase="idle"; M.tPhase=0; M.resolveHold=0;
 
@@ -973,8 +1018,11 @@
     M.lastSave=saved;
     const _tc=land;
     spawnBurst(_tc.x,_tc.y, saved? "#24e6c8":"#ff5c7a", saved?26:36);
+    M.mFaced++;
+    if(saved) M.mSaves++; else M.mConceded++;
     if(saved){
       M.streak++;
+      if(G.kp && M.streak>G.kp.best) G.kp.best=M.streak;
       if(M.streak>0 && M.streak%3===0){
         // reward: your team scores
         if(M.homeIsMe) M.homeGoals++; else M.awayGoals++;
@@ -998,6 +1046,14 @@
   }
 
   function endMatch(){
+    // roll this match's keeper tallies into the season record
+    if(G.kp){
+      G.kp.matches++;
+      G.kp.faced   += M.mFaced;
+      G.kp.saves   += M.mSaves;
+      G.kp.conceded+= M.mConceded;
+      if(M.mConceded===0) G.kp.clean++;
+    }
     // record result
     const fx=myFixtureThisWeek(); const [h,a]=fx;
     applyResult(h,a, M.homeGoals, M.awayGoals);
@@ -1019,9 +1075,11 @@
     $("res-verdict").style.color=col;
     $("res-score").textContent = `${myG} — ${opG}`;
     const pts = myG>opG?3:(myG===opG?1:0);
+    const keptClean = M.mConceded===0;
     $("res-detail").innerHTML =
       `${me.name} ${M.homeIsMe?"(H)":"(A)"} vs ${opp.name}<br>`+
       `Best save streak counted for ${Math.floor((M.homeIsMe?M.homeGoals:M.awayGoals))} attacking goal(s).<br>`+
+      `<span style="color:var(--cyan)">${M.mSaves}/${M.mFaced} shots kept out${keptClean?" · clean sheet":""}</span><br>`+
       `<b style="color:${col}">${pts} point${pts===1?"":"s"}</b> earned this week.`;
     show("s-result");
   }
@@ -1460,7 +1518,11 @@
     else if(myPos<=4) line=`${CLUBS[G.myId].name} finished ${ord(myPos)} — a continental place. ${me.pts} pts.`;
     else if(myPos>=18) line=`${CLUBS[G.myId].name} finished ${ord(myPos)} — relegated. ${me.pts} pts.`;
     else line=`${CLUBS[G.myId].name} finished ${ord(myPos)} of 20 with ${me.pts} pts.`;
+    const k=G.kp||freshKeeper();
+    const pct=k.faced? Math.round(k.saves/k.faced*100):0;
+    line += ` Keeper: ${pct}% saves, ${k.clean} clean sheet${k.clean===1?"":"s"}, ${keeperRating(k).toFixed(1)} rating.`;
     $("end-summary").textContent=line;
+    renderKeeper("end-keepcard");
   }
   function ord(n){ const s=["th","st","nd","rd"], v=n%100; return n+(s[(v-20)%10]||s[v]||s[0]); }
 
@@ -1487,7 +1549,7 @@
   const SAVE_KEY = "lastline.save.v2";
 
   function serialize(){
-    return { v:2, club:G.myId, diff:G.diffName, week:G.week, table:G.table };
+    return { v:3, club:G.myId, diff:G.diffName, week:G.week, table:G.table, kp:G.kp };
   }
   function encodeCode(){
     return btoa(unescape(encodeURIComponent(JSON.stringify(serialize()))));
@@ -1496,7 +1558,8 @@
     return JSON.parse(decodeURIComponent(escape(atob(String(code).trim()))));
   }
   function applyState(st){
-    if(!st || st.v!==2) throw new Error("Unrecognised save");
+    // v2 = pre-keeper-stats saves (still loadable; keeper record just starts empty)
+    if(!st || (st.v!==2 && st.v!==3)) throw new Error("Unrecognised save");
     if(typeof st.club!=="number" || st.club<0 || st.club>=CLUBS.length) throw new Error("Bad club");
     if(!DIFF[st.diff]) throw new Error("Bad difficulty");
     G.myId=st.club; G.selClub=st.club;
@@ -1507,6 +1570,7 @@
         id:r.id|0, p:r.p|0, w:r.w|0, d:r.d|0, l:r.l|0, gf:r.gf|0, ga:r.ga|0, pts:r.pts|0
       }));
     }
+    G.kp = sanitizeKeeper(st.kp);
     buildFixtures();
     G.week = clamp(st.week|0, 0, G.fixtures.length-1);
   }
@@ -1572,7 +1636,7 @@
   $("diff-start").addEventListener("click",()=>{
     if(!G.selDiff) return;
     G.myId=G.selClub; G.diffName=G.selDiff; G.diff=DIFF[G.selDiff];
-    initTable(); buildFixtures(); G.week=0;
+    initTable(); buildFixtures(); G.week=0; G.kp=freshKeeper();
     saveLocal();                       // fresh season is immediately continuable
     renderHub(); show("s-hub");
   });
