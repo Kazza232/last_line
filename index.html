@@ -362,8 +362,8 @@
       <div id="hud">
         <div class="score-led"><span class="t" id="hud-home">HOM</span><span class="n" id="hud-hs">0</span></div>
         <div class="hud-mid">
-          <div class="shot" id="hud-shot">Shot 1 / 5</div>
-          <div class="streak" id="hud-streak"><i></i><i></i><i></i></div>
+          <div class="shot" id="hud-shot">Shot 1 / 10</div>
+          <div class="streak" id="hud-streak"><i></i><i></i></div>
         </div>
         <div class="score-led"><span class="n" id="hud-as">0</span><span class="t" id="hud-away">AWY</span></div>
       </div>
@@ -470,13 +470,13 @@
   // shots: shots faced per match. feint: chance the ball switches target once.
   // reach: catch radius in normalised cell-widths (bigger = more forgiving hands).
   const DIFF = {
-    Easy:    { flight:1300, tell:1050, shots:4, feint:0.00, reach:1.05, save:0.62,
+    Easy:    { flight:1300, tell:1050, shots:10, feint:0.00, reach:1.05, save:0.62,
                desc:"Slow shots, long read, wide reach. Learn to get a glove there.", bars:1 },
-    Normal:  { flight:1000, tell:640,  shots:5, feint:0.08, reach:0.82, save:0.55,
+    Normal:  { flight:1000, tell:640,  shots:10, feint:0.08, reach:0.82, save:0.55,
                desc:"Honest pace. Read it and get your hands to the ball.", bars:2 },
-    Hard:    { flight:800,  tell:430,  shots:5, feint:0.28, reach:0.68, save:0.5,
+    Hard:    { flight:800,  tell:430,  shots:10, feint:0.28, reach:0.68, save:0.5,
                desc:"Quick shots and the odd feint. Reach has to be precise.", bars:3 },
-    Extreme: { flight:620,  tell:270,  shots:6, feint:0.5,  reach:0.56, save:0.46,
+    Extreme: { flight:620,  tell:270,  shots:10, feint:0.5,  reach:0.56, save:0.46,
                desc:"Rockets and disguise. Get a fingertip on it or it's in.", bars:4 },
   };
   const DIFF_ORDER = ["Easy","Normal","Hard","Extreme"];
@@ -940,11 +940,11 @@
     spawnBurst(_tc.x,_tc.y, saved? "#24e6c8":"#ff5c7a", saved?26:36);
     if(saved){
       M.streak++;
-      if(M.streak>0 && M.streak%3===0){
-        // reward: your team scores
+      if(M.streak>0 && M.streak%2===0){
+        // reward: every 2 consecutive saves is a point for you
         if(M.homeIsMe) M.homeGoals++; else M.awayGoals++;
         flash("+1 GOAL!", "var(--cyan)");
-        setStatus("Three saves — your side breaks upfield and scores!");
+        setStatus("Two saves — your side breaks upfield and scores!");
         Sound.save(); Sound.goalScored();
       } else {
         flash("SAVE!", "var(--cyan)");
@@ -997,11 +997,10 @@
     $("hud-as").textContent=M.awayGoals;
     $("hud-shot").textContent=`Shot ${Math.min(M.shot,M.shots)} / ${M.shots}`;
     const pips=$("hud-streak").children;
-    const on=M.streak%3;
-    for(let i=0;i<3;i++){ pips[i].classList.toggle("on", i< (on===0&&M.streak>0?3:on)); }
-    // when a multiple of 3 lands we briefly show all 3 lit; next shot resets
-    if(M.streak>0 && M.streak%3===0){ for(let i=0;i<3;i++) pips[i].classList.add("on"); }
-    else if(M.streak%3===0){ for(let i=0;i<3;i++) pips[i].classList.remove("on"); }
+    const on=M.streak%2;
+    // light both pips on the save that scores (every 2nd), otherwise show the partial streak
+    const lit = (on===0 && M.streak>0) ? 2 : on;
+    for(let i=0;i<2;i++){ pips[i].classList.toggle("on", i<lit); }
   }
   function setStatus(t){ $("match-status").textContent=t; }
   function flash(text,color){
