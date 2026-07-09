@@ -804,7 +804,7 @@
         <span class="mid">vs</span>
         <div class="side">${crestSVG(opp,34)}<span class="nm">${opp.name}</span></div>
       </div>
-      <div class="ha">${home?"Home fixture":"Away fixture"}</div>`;
+      <div class="ha">${home?"Home fixture":"Away fixture"} · Threat: ${threatLabel(opp.strength)}</div>`;
     renderTable("table-body");
   }
 
@@ -848,6 +848,10 @@
     switched:false, switchAt:1, willFeint:false,
     tellStart:9999,       // when the tell appears (ms before impact within flight)
     flightMs:1000,
+    tellMs:640,           // per-match read time, shaped by opponent strength
+    feintChance:0,        // per-match feint probability, shaped by opponent strength
+    cornerBias:0,         // 0 = shots anywhere, 1 = takers hunt the corners
+    oppStrength:0.6, oppSp:0.5,
     resultText:"",
     lastSave:false,
     resolveHold:0,
@@ -880,8 +884,19 @@
     const [h,a]=fx;
     M.homeIsMe = (h===G.myId);
     M.oppId = M.homeIsMe? a : h;
-    M.shots = G.diff.shots;
-    M.flightMs = G.diff.flight;
+    // --- opponent strength now shapes the LIVE match, not just simulated ones ---
+    const oppStrength = clamp(CLUBS[M.oppId].strength, 0, 1);
+    // sp: 0 for the weakest club in the league, 1 for the strongest
+    const sp = clamp((oppStrength - 0.40) / (0.92 - 0.40), 0, 1);
+    M.oppStrength = oppStrength; M.oppSp = sp;
+    // stronger takers: faster flight, shorter read, more disguise, an extra shot
+    M.flightMs = Math.round(G.diff.flight * (1.12 - 0.24*sp));
+    M.tellMs   = Math.round(G.diff.tell   * (1.12 - 0.30*sp));
+    M.tellMs   = Math.min(M.tellMs, Math.round(M.flightMs*0.9));   // ring must precede impact
+    M.feintChance = clamp(G.diff.feint + (sp-0.5)*0.24, 0, 0.75);
+    M.shots = Math.max(3, G.diff.shots + (sp>0.75?1:(sp<0.25?-1:0)));
+    // higher tiers and stronger takers aim for the corners instead of the middle
+    M.cornerBias = clamp((G.diff.bars-1)/3*0.55 + sp*0.5, 0, 1);
     M.shot=0; M.homeGoals=0; M.awayGoals=0; M.streak=0;
     M.particles=[]; M.trail=[];
     M.phase="idle"; M.tPhase=0; M.resolveHold=0;
@@ -894,7 +909,9 @@
     $("hud-home").style.color = M.homeIsMe? "var(--cyan)":"var(--chalk)";
     $("hud-away").style.color = M.homeIsMe? "var(--chalk)":"var(--cyan)";
     updateHUD();
-    $("match-status").textContent = M.homeIsMe? `Defending at home vs ${opp.name}` : `Away at ${opp.name}`;
+    $("match-status").textContent =
+      (M.homeIsMe? `Defending at home vs ${opp.name}` : `Away at ${opp.name}`)
+      + ` · Threat: ${threatLabel(oppStrength)}`;
 
     seedCrowd(); resizeCanvas();
     Sound.resume(); Sound.whistle();
@@ -906,20 +923,38 @@
     requestAnimationFrame(loop);
   }
 
+  // weighted zone pick: bias 0 = uniform, 1 = strongly favours the corners over the middle
+  function pickZone(bias){
+    const b = clamp(bias||0, 0, 1);
+    const edge = 1 + b*1.7;                     // L / R  (or Top / Low)
+    const mid  = Math.max(0.06, 1 - b*0.8);     // Centre / Mid
+    const w=[edge, mid, edge], sum=edge*2+mid;
+    let r=rnd()*sum;
+    for(let i=0;i<3;i++){ if(r<w[i]) return i; r-=w[i]; }
+    return 1;
+  }
+  // short label for how dangerous the opposing striker is
+  function threatLabel(s){
+    if(s>=0.85) return "Elite";
+    if(s>=0.72) return "Dangerous";
+    if(s>=0.58) return "Sharp";
+    if(s>=0.48) return "Modest";
+    return "Blunt";
+  }
+
   function beginShot(){
     if(M.shot>=M.shots){ endMatch(); return; }
     M.shot++;
-    // choose a target zone. weight corners a bit more at higher difficulty.
-    const d=G.diff;
-    M.targetCol = rint(0,2);
-    M.targetRow = rint(0,2);
+    // choose a target zone. stronger takers / higher tiers hunt the corners.
+    M.targetCol = pickZone(M.cornerBias);
+    M.targetRow = pickZone(M.cornerBias);
     // reset hands to centre so each shot is a fresh read
     const _c=zoneCenter(1,1); M.gx=M.rgx=_c.x; M.gy=M.rgy=_c.y;
     M.trail=[];
-    M.willFeint = rnd() < d.feint;
+    M.willFeint = rnd() < M.feintChance;
     M.switched=false;
     M.switchAt = 0.5 + rnd()*0.15;
-    M.tellStart = d.tell;           // ms before impact
+    M.tellStart = M.tellMs;         // ms before impact (shorter vs strong takers)
     M.phase="windup"; M.tPhase=0;
     updateHUD();
     setStatus(`Shot ${M.shot} — read it…`);
