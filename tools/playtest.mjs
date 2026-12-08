@@ -9,7 +9,7 @@ const page = await browser.newPage({ viewport: { width: 800, height: 450 } });
 const errs = [];
 page.on('pageerror', e => errs.push('PAGEERROR: ' + e.message));
 page.on('console', m => { if (m.type() === 'error' || (m.type() === 'warning' && /stand-in/.test(m.text()))) errs.push(m.text()); });
-await page.goto('http://localhost:8765/index.html?pr=1&speed=' + speed + '&auto=' + auto);
+await page.goto('http://localhost:' + (process.env.PORT || 8765) + '/index.html?pr=1&speed=' + speed + '&auto=' + auto);
 await page.waitForFunction(() => window.__ready === true, null, { timeout: 120000 });
 await page.evaluate(d => window.__game.play(d), difficulty);
 const seen = new Set();

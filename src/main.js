@@ -10,6 +10,7 @@ import { createBall } from './ball.js';
 import { createKeeper } from './keeper.js';
 import { createAudio } from './audio.js';
 import { createGame, DIFFICULTY } from './game.js';
+import { createReplay } from './replay.js';
 
 const $ = id => document.getElementById(id);
 const Q = new URLSearchParams(location.search);
@@ -111,12 +112,14 @@ scene.environment = await loadEnvironment(ctx.assets + 'env/night.hdr'); scene.e
 const stadium = await loadPart('stadium.js', 'createStadium', fallbackStadium, 'Building the stadium');
 const taker = await loadPart('taker.js', 'createTaker', fallbackTaker, 'Warming up the taker');
 const gloves = await loadPart('gloves.js', 'createGloves', fallbackGloves, 'Pulling on the gloves');
+const keeperBody = await loadPart('keeperBody.js', 'createKeeperBody', () => null, 'Setting up the replay cameras');   // only seen in replays
 const ball = createBall();
 scene.add(stadium.group, taker.group, gloves.group, ball.mesh);
 
 const audio = createAudio();
 const keeper = createKeeper(camera, gloves, canvas);
-const game = createGame({ scene, ball, keeper, taker, stadium, gloves, audio, ui });
+const replay = createReplay({ scene, camera, ball, keeper, taker, gloves, stadium, ui, body: keeperBody });
+const game = createGame({ scene, ball, keeper, taker, stadium, gloves, audio, ui, replay });
 ball.placeOnSpot(); taker.reset();
 
 /* ---------- menus ---------- */
@@ -142,7 +145,7 @@ ui.show('s-title');
 /* ---------- test hooks (used by the automated checks, harmless otherwise) ---------- */
 if (Q.get('auto') === 'perfect') keeper.setAuto(() => game.state === 'flight' && game.predicted ? game.predicted.point : null);
 if (Q.get('auto') === 'still') keeper.setAuto(() => ({ x: 0, y: 1.25 }));
-window.__game = { game, ball, keeper, renderer, play: d => { pickDifficulty(d || 'normal'); play(); } };
+window.__game = { game, ball, keeper, renderer, replay, play: d => { pickDifficulty(d || 'normal'); play(); } };
 
 /* ---------- frame loop ---------- */
 const clock = new THREE.Clock();
@@ -155,6 +158,7 @@ renderer.setAnimationLoop(() => {
   taker.update(dt);
   gloves.update(dt);
   stadium.update(dt, t);
+  replay.update(dt, game.state);                 // records the action, or plays it back
   composer.render(dt);
   if (!window.__ready) { window.__ready = true; $('s-loading').classList.remove('on'); }
 });

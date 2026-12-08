@@ -8,7 +8,7 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
 const errs = [];
 page.on('pageerror', e => errs.push('PAGEERROR: ' + e.message));
 page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') errs.push(m.text().slice(0, 200)); });
-await page.goto('http://localhost:8765/index.html?pr=1' + (extra ? '&' + extra : ''));
+await page.goto('http://localhost:' + (process.env.PORT || 8765) + '/index.html?pr=1' + (extra ? '&' + extra : ''));
 await page.waitForFunction(() => window.__ready === true, null, { timeout: 180000 });
 await page.evaluate(() => window.__game.play('easy'));
 await page.mouse.move(1280 * +px, 720 * +py);
