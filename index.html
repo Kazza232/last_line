@@ -378,7 +378,7 @@
       </div>
       <div class="flash" id="flash"></div>
       <div id="match-foot">
-        <span class="ctrl-hint" id="match-hint"><b>Move your mouse</b> to guide the gloves &nbsp;·&nbsp; <b>← ↑ ↓ →</b>/<b>WASD</b> &nbsp;·&nbsp; <b>M</b> mutes</span>
+        <span class="ctrl-hint" id="match-hint"><b>Move your mouse</b> to move your gloves &nbsp;·&nbsp; <b>← ↑ ↓ →</b>/<b>WASD</b> &nbsp;·&nbsp; <b>M</b> mutes</span>
         <span class="ctrl-hint" id="match-status">Get ready…</span>
       </div>
     </section>
@@ -871,16 +871,6 @@
   }
   window.addEventListener("resize",()=>{ if(G.screen==="s-match") resizeCanvas(); });
 
-  // pre-generated crowd so it doesn't flicker
-  let crowd=[];
-  function seedCrowd(){
-    crowd=[];
-    const cols=["#2a3566","#38406e","#4a3a6e","#2e4a5a","#553349","#39543a"];
-    for(let i=0;i<420;i++){
-      crowd.push({ x:rnd(), band:rint(0,3), c:cols[rint(0,cols.length-1)], j:rnd() });
-    }
-  }
-
   // 3x3 zones. col 0..2 (L,C,R), row 0..2 (Top,Mid,Low)
   const M = {
     phase:"idle",         // idle | windup | flight | resolve | done
@@ -912,19 +902,37 @@
     shake:0,           // screen-shake magnitude (px), decays each frame
     flashA:0, flashCol:"#ffffff",  // full-frame flash overlay (alpha + colour)
     ripple:null,       // {x,y,age,life,col} parry shock ring on a save
+    hype:0,            // 0..1 crowd excitement, spikes on a goal or save and decays
   };
   // players who prefer reduced motion get the outcomes without shake/flash/ripple/sparkle
   const REDUCED = (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
   const WINDUP_MS = 620;   // run-up before the ball is struck
 
+  /* ---------- first-person view ----------
+     The camera is the keeper's eyes: 1.7 m up, standing on their own goal line, looking
+     straight down the pitch. World units are metres: X = left/right (0 = centre of goal),
+     Y = height above the turf, Z = distance from the keeper's goal line. */
+  const SPOT_Z = 11, BALL_R = 0.11;
+  function cam(){
+    const hz=VH*0.40, f=Math.min(VH*1.05, VW*0.9), eye=1.7;
+    return {
+      hz, f, eye,                                         // hz = horizon line in screen px
+      s:(Z)=> f/Math.max(Z,0.3),                          // px per metre at depth Z
+      p:(X,Y,Z)=>{ const k=f/Math.max(Z,0.3); return { x:VW/2+X*k, y:hz+(eye-Y)*k, s:k }; },
+    };
+  }
+  // the far stand's crowd band on screen (camera-flash sparkles are spawned inside it)
+  function standBand(){ return { top:VH*0.21, h:VH*0.17 }; }
+  // the ball sitting on the penalty spot, in screen space
+  function spotScreen(){ const q=cam().p(0,BALL_R,SPOT_Z); return { x:q.x, y:q.y, r:Math.max(2.5, BALL_R*q.s) }; }
+  // glove size on screen; the ball arrives at about this scale too
+  function gloveSize(){ const w=Math.min(VH*0.125, VW*0.11); return { w, h:w*0.5 }; }
+
   function goalRect(){
-    // inner goal mouth rectangle in screen space
-    const gw=Math.min(VW*0.72, 640);
-    const gh=gw*0.42;
-    const x=(VW-gw)/2;
-    const y=VH*0.30;
-    return {x,y,w:gw,h:gh};
+    // the area the keeper can reach: in first person that is most of the view
+    const w=Math.min(VW*0.86, VH*1.75), h=VH*0.64;
+    return { x:(VW-w)/2, y:VH*0.17, w, h };
   }
   function zoneCenter(col,row){
     const g=goalRect();
@@ -953,7 +961,7 @@
     M.shot=0; M.homeGoals=0; M.awayGoals=0; M.streak=0;
     M.mFaced=0; M.mSaves=0; M.mConceded=0; M.mBest=0;
     M.particles=[]; M.trail=[];
-    M.shake=0; M.flashA=0; M.ripple=null;
+    M.shake=0; M.flashA=0; M.ripple=null; M.hype=0;
     resetTaker();
     M.phase="idle"; M.tPhase=0; M.resolveHold=0;
 
@@ -969,7 +977,7 @@
       (M.homeIsMe? `Defending at home vs ${opp.name}` : `Away at ${opp.name}`)
       + ` · Threat: ${threatLabel(oppStrength)}`;
 
-    seedCrowd(); resizeCanvas();
+    resizeCanvas(); seedCrowd();
     Sound.resume(); Sound.whistle();
     show("s-match");
     // little pause then first shot
@@ -1070,9 +1078,10 @@
   function juiceFlash(col, a){ if(!REDUCED){ M.flashCol=col; M.flashA=Math.max(M.flashA, a); } }
   function juiceRipple(x,y,col){ if(!REDUCED) M.ripple={ x, y, age:0, life:360, col }; }
   function crowdCheer(col, n){
-    // camera flashes that twinkle in place up in the stand
+    // the crowd reacts, with camera flashes twinkling in place up in the stand
+    M.hype=Math.max(M.hype, clamp(n/26,0,1));
     if(REDUCED) return;
-    const standTop=VH*0.10, standH=VH*0.20;
+    const band=standBand(), standTop=band.top, standH=band.h;
     for(let i=0;i<n;i++){
       M.particles.push({
         x:rnd()*VW, y:standTop + rnd()*standH, vx:0, vy:0, g:0,
@@ -1182,86 +1191,35 @@
   });
 
   /* ---------- render match ---------- */
-  function drawBackground(){
-    // night sky
-    const sky=ctx.createLinearGradient(0,0,0,VH*0.5);
-    sky.addColorStop(0,"#0a1030"); sky.addColorStop(1,"#0e1a2e");
-    ctx.fillStyle=sky; ctx.fillRect(0,0,VW,VH*0.5);
+  /*@@BG-START@@*/
+  function seedCrowd(){}
+  function drawBackground(){ ctx.fillStyle="#0a1030"; ctx.fillRect(0,0,VW,cam().hz+2); }
+  /*@@BG-END@@*/
 
-    // floodlight glows
-    [0.14,0.86].forEach(fx=>{
-      const gx=VW*fx, gy=VH*0.06;
-      const gl=ctx.createRadialGradient(gx,gy,4,gx,gy,VH*0.5);
-      gl.addColorStop(0,"rgba(255,231,166,0.5)");
-      gl.addColorStop(0.4,"rgba(255,207,92,0.08)");
-      gl.addColorStop(1,"rgba(255,207,92,0)");
-      ctx.fillStyle=gl; ctx.fillRect(0,0,VW,VH*0.6);
-      // pylon
-      ctx.strokeStyle="#1a2340"; ctx.lineWidth=3;
-      ctx.beginPath(); ctx.moveTo(gx,gy); ctx.lineTo(gx,VH*0.28); ctx.stroke();
-      ctx.fillStyle="#ffe7a6";
-      for(let i=0;i<3;i++) ctx.fillRect(gx-14+i*10, gy-4, 6, 6);
-    });
+  /*@@PITCH-START@@*/
+  function drawPitch(){ ctx.fillStyle="#1b6a39"; ctx.fillRect(0,cam().hz,VW,VH); }
+  function drawGoalEdges(){}
+  /*@@PITCH-END@@*/
 
-    // crowd stand
-    const standTop=VH*0.10, standH=VH*0.20;
-    ctx.fillStyle="#0c1128"; ctx.fillRect(0,standTop,VW,standH);
-    crowd.forEach(p=>{
-      const sway=Math.sin(M.now/380 + p.x*22)*0.7;
-      const y=standTop+4 + p.band*(standH/4) + p.j*3 + sway;
-      const x=p.x*VW;
-      ctx.fillStyle=p.c;
-      ctx.fillRect(x, y, 3, 3);
-    });
-    // stand rail
-    ctx.fillStyle="#161d3c"; ctx.fillRect(0,standTop+standH-3,VW,3);
-  }
-
-  function drawPitch(){
-    const horizon=VH*0.30;
-    // grass with perspective stripes
-    for(let i=0;i<10;i++){
-      const t0=i/10, t1=(i+1)/10;
-      const y0=horizon + (VH-horizon)*t0*t0;
-      const y1=horizon + (VH-horizon)*t1*t1;
-      ctx.fillStyle = (i%2===0)? "#123a22":"#0f3a20";
-      ctx.fillRect(0,y0,VW,y1-y0+1);
-    }
-    // perspective side lines toward vanishing point
-    const vpx=VW/2, vpy=horizon;
-    ctx.strokeStyle="rgba(238,243,255,0.18)"; ctx.lineWidth=2;
-    ctx.beginPath(); ctx.moveTo(VW*0.5-40,VH); ctx.lineTo(vpx-6,vpy); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(VW*0.5+40,VH); ctx.lineTo(vpx+6,vpy); ctx.stroke();
-
-    // six-yard box widening toward the viewer, in front of the goal
-    const gg=goalRect();
-    ctx.strokeStyle="rgba(238,243,255,0.14)"; ctx.lineWidth=2;
-    const bTop=gg.y+gg.h, bBot=gg.y+gg.h + (VH-(gg.y+gg.h))*0.30, spread=gg.w*0.20;
-    ctx.beginPath();
-    ctx.moveTo(gg.x, bTop);           ctx.lineTo(gg.x-spread, bBot);
-    ctx.lineTo(gg.x+gg.w+spread, bBot); ctx.lineTo(gg.x+gg.w, bTop);
-    ctx.stroke();
-
-    // penalty spot + taker in the distance
-    const spotY=horizon+ (VH-horizon)*0.18;
-    ctx.fillStyle="rgba(238,243,255,0.5)";
-    ctx.beginPath(); ctx.ellipse(vpx, spotY, 4,2,0,0,Math.PI*2); ctx.fill();
-    drawTaker(vpx, spotY-2);
-  }
-
-  /* ---------- penalty taker: a jointed cartoon player ----------
-     Angles are radians from "straight down"; positive swings toward the ball (+x).
-     Leg A / arm A are on the near side (A is the kicking leg), B on the far side.
-     Each frame picks a target pose from the match phase and eases the live pose
-     toward it, so every transition is smooth and the kick snaps through. */
+  /* ---------- penalty taker: a jointed cartoon player, facing the keeper ----------
+     A small 3D skeleton (metres) projected through cam(). Limb angles are radians from
+     "straight down"; positive swings forward, i.e. toward the keeper. Leg A / arm A are
+     the taker's right side (A is the kicking leg). Each frame picks a target pose from
+     the match phase and eases the live pose toward it, so every transition is smooth
+     and the kick snaps through. */
   const POSE = {
-    stand:  { lean:0.02,  aT:0.06,  aK:0.05, bT:-0.06, bK:0.05, sA:0.08, eA:0.15, sB:-0.08, eB:0.15 },
-    cock:   { lean:0.06,  aT:-1.05, aK:1.60, bT:0.28,  bK:0.20, sA:0.90, eA:0.50, sB:-1.00, eB:0.30 },
-    follow: { lean:-0.22, aT:1.25,  aK:0.10, bT:-0.10, bK:0.25, sA:-0.90,eA:0.40, sB:0.90,  eB:0.60 },
-    cheer:  { lean:-0.06, aT:0.10,  aK:0.05, bT:-0.10, bK:0.05, sA:2.75, eA:0.25, sB:-2.75, eB:-0.25 },
+    stand:  { lean:0.02,  aT:0.05,  aK:0.05, bT:-0.05, bK:0.05, sA:0.06, eA:0.20, sB:-0.06, eB:0.20, ab:0.16 },
+    cock:   { lean:0.10,  aT:-0.95, aK:1.55, bT:0.30,  bK:0.22, sA:0.85, eA:0.50, sB:-0.90, eB:0.30, ab:0.55 },
+    follow: { lean:-0.20, aT:1.20,  aK:0.12, bT:-0.12, bK:0.25, sA:-0.80,eA:0.40, sB:0.80,  eB:0.60, ab:0.70 },
+    cheer:  { lean:-0.05, aT:0.08,  aK:0.05, bT:-0.08, bK:0.05, sA:2.70, eA:0.20, sB:2.70,  eB:0.20, ab:0.45 },
   };
-  const T = { x:0, vx:0, last:0, pose:Object.assign({}, POSE.stand), init:false };
-  const TAKER_BACK=-0.5;   // run-up start, in body heights behind the ball (stays in view between the gloves)
+  const TAKER = {
+    start:{ x:1.05, z:2.00 },    // where the run-up begins, metres from the ball (x = keeper's right, z = further away)
+    plant:{ x:0.17, z:0.27 },    // where the taker ends up, standing foot beside the ball
+    yaw:-0.47,                   // body angle: facing the keeper, turned slightly along the run-up
+    step:0.65,                   // stride length in metres
+  };
+  const T = { s:0, v:0, last:0, pose:Object.assign({}, POSE.stand), init:false };
   function resetTaker(){ T.init=false; }
 
   function shadeHex(hex, f){
@@ -1276,202 +1234,169 @@
     const n=parseInt(h,16); return 0.3*((n>>16)&255) + 0.59*((n>>8)&255) + 0.11*(n&255);
   }
 
-  function takerTarget(H){
-    // returns { pose, tau } for this instant; also drives T.x (run-up / walk back)
-    const back=TAKER_BACK*H;
-    let target=null, tau=110, xGoal=T.x, xDirect=false;
+  function takerTarget(){
+    // returns the key pose (or null = stride), how fast to ease into it, and where along the run-up to be
+    let target=null, tau=110, sGoal=0, direct=false;
     if(M.phase==="windup"){
       const w=clamp(M.tPhase/WINDUP_MS,0,1), r=clamp(w/0.6,0,1);
-      xGoal = back*(1 - r*r*(3-2*r)); xDirect=true;         // smoothstep run-up
+      sGoal=r*r*(3-2*r); direct=true;                       // smoothstep run-up
       if(w>=0.92){ target=POSE.follow; tau=38; }
       else if(w>=0.6){ target=POSE.cock; tau=70; }
     } else if(M.phase==="flight"){
-      xGoal=0; xDirect=true;
+      sGoal=1; direct=true;
       if(M.tPhase<420){ target=POSE.follow; tau=38; } else target=POSE.stand;
-    } else {
-      xGoal=back;                                             // stroll back to the mark
-      if(M.phase==="resolve" && !M.lastSave && M.tPhase<650) target=POSE.cheer;
+    } else if(M.phase==="resolve" && !M.lastSave && M.tPhase<650){
+      target=POSE.cheer; sGoal=T.s;                         // arms up before strolling back
     }
-    return { target, tau, xGoal, xDirect };
+    return { target, tau, sGoal, direct };
   }
 
-  function drawTaker(x,y){
-    const opp=CLUBS[M.oppId];
-    const g=goalRect();
-    const gy=y+2;                                             // ground line at the spot
-    const H=clamp((gy-g.y)*0.76, 30, VH*0.14);                // clears the bar even with arms up
+  function drawTaker(){
+    const opp=CLUBS[M.oppId], c=cam();
     const dt=T.init? clamp(M.now-T.last,0,64) : 0; T.last=M.now;
-    const tt=takerTarget(H);
-    if(!T.init){ T.x=TAKER_BACK*H; T.vx=0; T.pose=Object.assign({}, POSE.stand); T.init=true; }
+    if(!T.init){ T.s=0; T.v=0; T.pose=Object.assign({}, POSE.stand); T.init=true; }
+    const tt=takerTarget();
 
-    // --- horizontal movement ---
-    const px=T.x;
-    if(tt.xDirect) T.x=tt.xGoal; else T.x += (tt.xGoal-T.x)*(1-Math.exp(-dt/260));
-    if(dt>0) T.vx += ((T.x-px)/dt - T.vx)*0.35;
-    const amp=clamp(Math.abs(T.vx)/(H*0.0007),0,1);           // how hard the legs are working
+    // --- position along the run-up (0 = start mark, 1 = planted at the ball) ---
+    const pathLen=Math.hypot(TAKER.start.x-TAKER.plant.x, TAKER.start.z-TAKER.plant.z);
+    const s0=T.s;
+    if(tt.direct) T.s=tt.sGoal; else T.s += (tt.sGoal-T.s)*(1-Math.exp(-dt/300));
+    if(dt>0) T.v += ((T.s-s0)*pathLen/dt - T.v)*0.35;        // metres per ms
+    const amp=clamp(Math.abs(T.v)/0.0022,0,1);               // how hard the legs are working
 
-    // --- target pose: an explicit key pose, or a stride driven by distance covered ---
+    // --- target pose: a key pose, or a stride driven by the distance covered ---
     let target=tt.target;
     if(!target){
-      const ph=(T.x/H)*Math.PI*2*2.6, fwd=T.vx>=0?1:0.25;
+      const ph=(T.s*pathLen/TAKER.step)*Math.PI, fwd=T.v>=0?1:0.25, sn=Math.sin(ph), cs=Math.cos(ph);
       target={
-        lean: 0.02 + 0.24*amp*fwd,
-        aT: 0.06 + 0.80*amp*Math.sin(ph),          aK: 0.08 + 1.10*amp*Math.max(0,Math.cos(ph)),
-        bT:-0.06 - 0.80*amp*Math.sin(ph),          bK: 0.08 + 1.10*amp*Math.max(0,-Math.cos(ph)),
-        sA: 0.08 - 0.90*amp*Math.sin(ph),          eA: 0.15 + 0.90*amp,
-        sB:-0.08 + 0.90*amp*Math.sin(ph),          eB: 0.15 + 0.90*amp,
+        lean: 0.02 + 0.22*amp*fwd,
+        aT: 0.05 + 0.75*amp*sn,   aK: 0.08 + 1.10*amp*Math.max(0,cs),
+        bT:-0.05 - 0.75*amp*sn,   bK: 0.08 + 1.10*amp*Math.max(0,-cs),
+        sA: 0.06 - 0.85*amp*sn,   eA: 0.20 + 0.90*amp,
+        sB:-0.06 + 0.85*amp*sn,   eB: 0.20 + 0.90*amp,
+        ab: 0.16 + 0.10*amp,
       };
     }
-    const a=dt>0? 1-Math.exp(-dt/tt.tau) : 1, P=T.pose;
-    for(const k in P) P[k] += (target[k]-P[k])*a;
+    const ease=dt>0? 1-Math.exp(-dt/tt.tau) : 1, P=T.pose;
+    for(const k in P) P[k] += (target[k]-P[k])*ease;
 
-    // --- skeleton (local coords: origin = ball spot on the ground, y down) ---
-    const thigh=0.24*H, shin=0.23*H, torso=0.30*H, upper=0.15*H, fore=0.14*H, headR=0.085*H;
-    const dir=(ang,len)=>({ x:Math.sin(ang)*len, y:Math.cos(ang)*len });
-    const leg=(tAng,kBend)=>{ const k=dir(tAng,thigh), f=dir(tAng-kBend,shin); return { k, f:{x:k.x+f.x,y:k.y+f.y}, sAng:tAng-kBend }; };
-    const LA=leg(P.aT,P.aK), LB=leg(P.bT,P.bK);
-    const hip={ x:T.x-0.16*H, y:-Math.max(LA.f.y, LB.f.y) - 0.02*H };   // lowest foot rests on the turf
-    const sho={ x:hip.x+Math.sin(P.lean)*torso, y:hip.y-Math.cos(P.lean)*torso };
-    const head={ x:sho.x+Math.sin(P.lean)*(headR*1.45)+0.01*H, y:sho.y-Math.cos(P.lean)*(headR*1.45) };
-    const arm=(sAng,eBend)=>{ const e=dir(sAng+P.lean*0.5,upper), h=dir(sAng+P.lean*0.5+eBend,fore); return { e, h:{x:e.x+h.x,y:e.y+h.y} }; };
-    const AA=arm(P.sA,P.eA), AB=arm(P.sB,P.eB);
+    // --- skeleton in world space (metres) ---
+    const F={ x:Math.sin(TAKER.yaw), z:-Math.cos(TAKER.yaw) };  // facing direction
+    const L={ x:Math.cos(TAKER.yaw), z:Math.sin(TAKER.yaw) };   // toward the taker's left
+    const thigh=0.44, shin=0.43, torso=0.52, upper=0.28, fore=0.26, hipW=0.10, shoW=0.20, headR=0.15;
+    // unit vector for a limb: swing angle in the facing plane, spread sideways by `out`
+    const limb=(ang,out,side)=>{ const co=Math.cos(out), so=Math.sin(out)*side;
+      return { x:F.x*Math.sin(ang)*co + L.x*so, y:-Math.cos(ang)*co, z:F.z*Math.sin(ang)*co + L.z*so }; };
+    const add=(p,v,len)=>({ x:p.x+v.x*len, y:p.y+v.y*len, z:p.z+v.z*len });
+    const legDrop=(tA,kB)=>Math.cos(tA)*thigh + Math.cos(tA-kB)*shin;
+    const base={ x:TAKER.start.x+(TAKER.plant.x-TAKER.start.x)*T.s, z:SPOT_Z+TAKER.start.z+(TAKER.plant.z-TAKER.start.z)*T.s };
+    const pelvis={ x:base.x, y:Math.max(legDrop(P.aT,P.aK), legDrop(P.bT,P.bK))+0.05, z:base.z };  // lowest foot on the turf
+    const spine={ x:F.x*Math.sin(P.lean), y:Math.cos(P.lean), z:F.z*Math.sin(P.lean) };
+    const chest=add(pelvis,spine,torso), head=add(chest,spine,0.09+headR);
+    const side=(p,w,sd)=>({ x:p.x+L.x*w*sd, y:p.y, z:p.z+L.z*w*sd });
+    const mkLeg=(sd,tA,kB)=>{ const hip=side(pelvis,hipW,sd), knee=add(hip,limb(tA,0.05,sd),thigh), foot=add(knee,limb(tA-kB,0.03,sd),shin);
+      return { hip, knee, foot, toe:{ x:foot.x+F.x*0.08, y:Math.max(0.04,foot.y-0.02), z:foot.z+F.z*0.08 } }; };
+    const mkArm=(sd,sA,eB)=>{ const sho=side(add(chest,spine,-0.04),shoW,sd), a=sA+P.lean*0.5,
+      elbow=add(sho,limb(a,P.ab,sd),upper), hand=add(elbow,limb(a+eB,P.ab*0.6,sd),fore);
+      return { sho, elbow, hand }; };
+    const LA=mkLeg(-1,P.aT,P.aK), LB=mkLeg(1,P.bT,P.bK), AA=mkArm(-1,P.sA,P.eA), AB=mkArm(1,P.sB,P.eB);
 
     // --- palette ---
     const OUT="#070b1c", SKIN="#e8b88f", HAIR="#2b1c15", BOOT="#262b45";
     const shirt = hexLum(opp.c1)<50 ? shadeHex(opp.c1,0.22) : opp.c1;
     const shorts= hexLum(opp.c2)<50 ? shadeHex(opp.c2,0.22) : opp.c2;
-    const far=c=> c.startsWith("#")? shadeHex(c,-0.32) : c;
+    const dim=col=> col.startsWith("#")? shadeHex(col,-0.24) : col;   // limbs on the far side sit in shadow
 
+    const pr=p=>c.p(p.x,p.y,p.z);
+    const S=c.s(pelvis.z), o=Math.max(1.2, 0.03*S);          // px per metre here, outline thickness
     ctx.save();
-    ctx.translate(x, gy);
     ctx.lineCap="round"; ctx.lineJoin="round";
-    const seg=(x1,y1,x2,y2,w,col)=>{ ctx.strokeStyle=col; ctx.lineWidth=w; ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke(); };
-    const lerpPt=(p,q,t)=>({ x:p.x+(q.x-p.x)*t, y:p.y+(q.y-p.y)*t });
-    const o=Math.max(1.5,H*0.035);                            // outline thickness
+    const seg=(a,b,w,col)=>{ ctx.strokeStyle=col; ctx.lineWidth=w; ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke(); };
+    const mix=(a,b,t)=>({ x:a.x+(b.x-a.x)*t, y:a.y+(b.y-a.y)*t });
+    const disc=(p,r,col)=>{ ctx.fillStyle=col; ctx.beginPath(); ctx.arc(p.x,p.y,r,0,Math.PI*2); ctx.fill(); };
 
-    // ground shadow
+    // ground shadow (flattened by the low viewing angle)
+    const gs=c.p(pelvis.x,0,pelvis.z);
     ctx.fillStyle="rgba(0,0,0,0.30)";
-    ctx.beginPath(); ctx.ellipse(hip.x+0.03*H, 0.01*H, 0.26*H, 0.045*H, 0,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(gs.x, gs.y, 0.36*S, Math.max(2,0.36*S*c.eye/pelvis.z), 0,0,Math.PI*2); ctx.fill();
 
-    function drawLeg(L, shade){
-      const c=shade? far : (v=>v);
-      const kx=hip.x+L.k.x, ky=hip.y+L.k.y, fx=hip.x+L.f.x, fy=hip.y+L.f.y;
-      const tw=0.095*H, sw=0.072*H;
-      // outline
-      seg(hip.x,hip.y,kx,ky,tw+o*2,OUT); seg(kx,ky,fx,fy,sw+o*2,OUT);
-      // boot (points along the foot, ahead of the shin)
-      const bx=fx+Math.cos(L.sAng)*0.035*H, by=fy-Math.sin(L.sAng)*0.035*H;
-      ctx.save(); ctx.translate(bx,by); ctx.rotate(-L.sAng);
-      ctx.fillStyle=OUT; ctx.beginPath(); ctx.ellipse(0,0,0.075*H+o,0.04*H+o,0,0,Math.PI*2); ctx.fill();
-      ctx.fillStyle=c(BOOT); ctx.beginPath(); ctx.ellipse(0,0,0.075*H,0.04*H,0,0,Math.PI*2); ctx.fill();
-      ctx.restore();
-      // skin, then shorts over the upper thigh and sock over the lower shin
-      seg(hip.x,hip.y,kx,ky,tw,c(SKIN)); seg(kx,ky,fx,fy,sw,c(SKIN));
-      const sh=lerpPt({x:hip.x,y:hip.y},{x:kx,y:ky},0.62); seg(hip.x,hip.y,sh.x,sh.y,tw+o*0.6,c(shorts));
-      const so=lerpPt({x:kx,y:ky},{x:fx,y:fy},0.42); seg(so.x,so.y,fx,fy,sw,c(shirt));
+    function drawLeg(Lg){
+      const tint=Lg.foot.z>pelvis.z+0.05? dim : (v=>v);
+      const h=pr(Lg.hip), k=pr(Lg.knee), f=pr(Lg.foot), t=pr(Lg.toe), tw=0.17*S, sw=0.125*S;
+      seg(h,k,tw+o*2,OUT); seg(k,f,sw+o*2,OUT);
+      ctx.fillStyle=OUT; ctx.beginPath(); ctx.ellipse(t.x,t.y,0.085*S+o,0.062*S+o,0,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle=tint(BOOT); ctx.beginPath(); ctx.ellipse(t.x,t.y,0.085*S,0.062*S,0,0,Math.PI*2); ctx.fill();
+      seg(h,k,tw,tint(SKIN)); seg(k,f,sw,tint(SKIN));
+      seg(h,mix(h,k,0.58),tw+o*0.6,tint(shorts));           // shorts over the upper thigh
+      seg(mix(k,f,0.42),f,sw,tint(shirt));                   // sock
     }
-    function drawArm(A, shade){
-      const c=shade? far : (v=>v);
-      const sx=sho.x-Math.sin(P.lean)*0.035*H, sy=sho.y+Math.cos(P.lean)*0.035*H;
-      const ex=sx+A.e.x, ey=sy+A.e.y, hx=sx+A.h.x, hy=sy+A.h.y, w=0.062*H;
-      seg(sx,sy,ex,ey,w+o*2,OUT); seg(ex,ey,hx,hy,w+o*2,OUT);
-      seg(sx,sy,ex,ey,w,c(SKIN)); seg(ex,ey,hx,hy,w,c(SKIN));
-      const sl=lerpPt({x:sx,y:sy},{x:ex,y:ey},0.6); seg(sx,sy,sl.x,sl.y,w+o*0.6,c(shirt));   // sleeve
+    function drawArm(A){
+      const tint=A.hand.z>chest.z+0.05? dim : (v=>v);
+      const s=pr(A.sho), e=pr(A.elbow), h=pr(A.hand), w=0.105*S;
+      seg(s,e,w+o*2,OUT); seg(e,h,w+o*2,OUT);
+      seg(s,e,w,tint(SKIN)); seg(e,h,w,tint(SKIN));
+      seg(s,mix(s,e,0.6),w+o*0.6,tint(shirt));               // sleeve
     }
-
-    drawArm(AB,true);
-    drawLeg(LB,true);
-    // torso: shorts at the hips, shirt above, a kit-colour band across the chest
-    const tw=0.20*H, waist=lerpPt(hip,sho,0.16);
-    seg(hip.x,hip.y,sho.x,sho.y,tw+o*2,OUT);
-    seg(waist.x,waist.y,sho.x,sho.y,tw,shirt);
-    seg(hip.x,hip.y,waist.x,waist.y,tw,shorts);
-    const b1=lerpPt(hip,sho,0.62), b2=lerpPt(hip,sho,0.74); seg(b1.x,b1.y,b2.x,b2.y,tw,shorts);
-    // head: neck, face, hair swept over the back of the skull
-    seg(sho.x,sho.y,head.x,head.y,0.06*H,SKIN);
-    ctx.fillStyle=OUT; ctx.beginPath(); ctx.arc(head.x,head.y,headR+o,0,Math.PI*2); ctx.fill();
-    ctx.fillStyle=SKIN; ctx.beginPath(); ctx.arc(head.x,head.y,headR,0,Math.PI*2); ctx.fill();
-    ctx.fillStyle=HAIR; ctx.beginPath(); ctx.arc(head.x,head.y,headR,Math.PI*0.95+P.lean,Math.PI*1.9+P.lean); ctx.closePath(); ctx.fill();
-    drawLeg(LA,false);
-    drawArm(AA,false);
+    function drawBody(){
+      const sA=pr(side(chest,shoW*0.92,-1)), sB=pr(side(chest,shoW*0.92,1));
+      const hA=pr(side(pelvis,hipW*1.35,-1)), hB=pr(side(pelvis,hipW*1.35,1));
+      const wA=mix(hA,sA,0.22), wB=mix(hB,sB,0.22), fat=0.13*S;
+      const poly=(pts,col,w)=>{ ctx.beginPath(); pts.forEach((p,i)=> i? ctx.lineTo(p.x,p.y) : ctx.moveTo(p.x,p.y)); ctx.closePath();
+        ctx.strokeStyle=col; ctx.lineWidth=w; ctx.stroke(); ctx.fillStyle=col; ctx.fill(); };
+      poly([sA,sB,hB,hA],OUT,fat+o*2);
+      poly([sA,sB,wB,wA],shirt,fat);
+      poly([wA,wB,hB,hA],shorts,fat);
+      seg(mix(sA,sB,0.12),mix(wB,wA,0.12),0.07*S,shorts);    // sash in the second kit colour
+      // neck and head; the face is turned with the body
+      const ch=pr(chest), hd=pr(head), r=headR*S, fx=F.x*0.06*S;
+      seg(ch,hd,0.11*S,SKIN);
+      disc(hd,r+o,OUT); disc(hd,r,SKIN);
+      ctx.fillStyle=HAIR; ctx.beginPath(); ctx.arc(hd.x,hd.y,r,Math.PI*1.04,Math.PI*1.96); ctx.closePath(); ctx.fill();
+      disc({x:hd.x+fx-0.055*S*L.x, y:hd.y+0.02*S}, Math.max(1,0.022*S), OUT);
+      disc({x:hd.x+fx+0.055*S*L.x, y:hd.y+0.02*S}, Math.max(1,0.022*S), OUT);
+    }
+    // paint far-to-near so limbs overlap the right way round
+    [ { z:LA.foot.z, draw:()=>drawLeg(LA) }, { z:LB.foot.z, draw:()=>drawLeg(LB) },
+      { z:AA.hand.z, draw:()=>drawArm(AA) }, { z:AB.hand.z, draw:()=>drawArm(AB) },
+      { z:pelvis.z,  draw:drawBody } ].sort((p,q)=>q.z-p.z).forEach(it=>it.draw());
 
     // --- the ball on the spot, and a little burst when it is struck ---
-    const br=Math.max(3, H*0.055);
+    const sp=spotScreen();
     const waiting = M.phase==="idle" || M.phase==="windup" || (M.phase==="resolve" && M.tPhase>380);
     if(waiting){
-      ctx.fillStyle="rgba(0,0,0,0.3)"; ctx.beginPath(); ctx.ellipse(0,0,br*1.1,br*0.35,0,0,Math.PI*2); ctx.fill();
-      ctx.fillStyle=OUT; ctx.beginPath(); ctx.arc(0,-br,br+o*0.7,0,Math.PI*2); ctx.fill();
-      ctx.fillStyle="#f6f8ff"; ctx.beginPath(); ctx.arc(0,-br,br,0,Math.PI*2); ctx.fill();
+      const g0=c.p(0,0,SPOT_Z);
+      ctx.fillStyle="rgba(0,0,0,0.3)"; ctx.beginPath(); ctx.ellipse(g0.x,g0.y,sp.r*1.1,sp.r*0.3,0,0,Math.PI*2); ctx.fill();
+      disc(sp,sp.r+o*0.7,OUT); disc(sp,sp.r,"#f6f8ff");
     }
     if(M.phase==="flight" && M.tPhase<140){
       const k=M.tPhase/140;
-      ctx.strokeStyle=`rgba(255,255,255,${0.9*(1-k)})`; ctx.lineWidth=Math.max(1.5,H*0.025);
+      ctx.strokeStyle=`rgba(255,255,255,${0.9*(1-k)})`; ctx.lineWidth=Math.max(1.5,0.025*S);
       for(let i=0;i<6;i++){
-        const an=-Math.PI*0.5 + (i-2.5)*0.55, r0=br*(1.4+k*1.5), r1=br*(2.4+k*3);
-        ctx.beginPath(); ctx.moveTo(Math.cos(an)*r0, -br+Math.sin(an)*r0); ctx.lineTo(Math.cos(an)*r1, -br+Math.sin(an)*r1); ctx.stroke();
+        const an=-Math.PI*0.5 + (i-2.5)*0.55, r0=sp.r*(1.4+k*1.5), r1=sp.r*(2.4+k*3);
+        ctx.beginPath(); ctx.moveTo(sp.x+Math.cos(an)*r0, sp.y+Math.sin(an)*r0); ctx.lineTo(sp.x+Math.cos(an)*r1, sp.y+Math.sin(an)*r1); ctx.stroke();
       }
     }
     ctx.restore();
   }
 
-  function drawGoalFrame(){
-    const g=goalRect();
-    const post=Math.max(8,g.w*0.028);
-    // net
-    ctx.save();
-    ctx.beginPath(); ctx.rect(g.x,g.y,g.w,g.h); ctx.clip();
-    ctx.strokeStyle="rgba(238,243,255,0.10)"; ctx.lineWidth=1;
-    const step=Math.max(12,g.w/22);
-    for(let x=g.x;x<=g.x+g.w;x+=step){ ctx.beginPath(); ctx.moveTo(x,g.y); ctx.lineTo(x,g.y+g.h); ctx.stroke(); }
-    for(let y=g.y;y<=g.y+g.h;y+=step){ ctx.beginPath(); ctx.moveTo(g.x,y); ctx.lineTo(g.x+g.w,y); ctx.stroke(); }
-    ctx.restore();
-
-    // zone guides (faint) + active tell
-    for(let c=0;c<3;c++) for(let r=0;r<3;r++){
-      const zx=g.x+g.w*c/3, zy=g.y+g.h*r/3, zw=g.w/3, zh=g.h/3;
-      ctx.strokeStyle="rgba(238,243,255,0.06)"; ctx.lineWidth=1;
-      ctx.strokeRect(zx,zy,zw,zh);
-    }
+  function drawTell(){
     // the tell: a pulsing target ring where the ball is heading
-    if(M.phase==="flight"){
-      const remaining = M.flightMs - M.tPhase;
-      if(remaining <= M.tellStart){
-        const c = (M.willFeint && !M.switched)? guessDecoyCol() : M.targetCol;
-        const r = (M.willFeint && !M.switched)? guessDecoyRow() : M.targetRow;
-        const tc = zoneCenter(c,r);
-        const rad = Math.min(g.w/3, g.h/3)*0.62;
-        const pulse = 0.4 + 0.28*Math.sin(M.tPhase/90);
-        ctx.save();
-        ctx.strokeStyle=`rgba(255,92,122,${clamp(pulse,0.2,0.7)})`;
-        ctx.lineWidth=3;
-        ctx.beginPath(); ctx.arc(tc.x,tc.y,rad,0,Math.PI*2); ctx.stroke();
-        const gl=ctx.createRadialGradient(tc.x,tc.y,2,tc.x,tc.y,rad);
-        gl.addColorStop(0,`rgba(255,92,122,${clamp(pulse*0.35,0.1,0.3)})`);
-        gl.addColorStop(1,"rgba(255,92,122,0)");
-        ctx.fillStyle=gl; ctx.beginPath(); ctx.arc(tc.x,tc.y,rad,0,Math.PI*2); ctx.fill();
-        ctx.restore();
-      }
-    }
-
-    // net bulge when the ball goes in
-    if(M.phase==="resolve" && !M.lastSave){
-      const tc=zoneCenter(M.targetCol,M.targetRow);
-      const k=clamp(M.tPhase/300,0,1);
-      const rad=ctx.createRadialGradient(tc.x,tc.y,2,tc.x,tc.y,38+46*k);
-      rad.addColorStop(0,`rgba(255,92,122,${0.4*(1-k*0.4)})`);
-      rad.addColorStop(1,"rgba(255,92,122,0)");
-      ctx.fillStyle=rad; ctx.beginPath(); ctx.arc(tc.x,tc.y,38+46*k,0,Math.PI*2); ctx.fill();
-    }
-
-    // posts + crossbar (white frame) drawn on top
-    ctx.fillStyle="#eef3ff";
-    ctx.fillRect(g.x-post, g.y-post, post, g.h+post*2);       // left post
-    ctx.fillRect(g.x+g.w, g.y-post, post, g.h+post*2);        // right post
-    ctx.fillRect(g.x-post, g.y-post, g.w+post*2, post);       // crossbar
-    // subtle post shading
-    ctx.fillStyle="rgba(0,0,0,0.18)";
-    ctx.fillRect(g.x-post*0.4, g.y-post, post*0.4, g.h+post*2);
-    ctx.fillRect(g.x+g.w, g.y-post, post*0.4, g.h+post*2);
+    if(M.phase!=="flight") return;
+    if(M.flightMs - M.tPhase > M.tellStart) return;
+    const g=goalRect();
+    const decoy = M.willFeint && !M.switched;
+    const tc = zoneCenter(decoy? guessDecoyCol() : M.targetCol, decoy? guessDecoyRow() : M.targetRow);
+    const rad = Math.min(g.w/3, g.h/3)*0.62;
+    const pulse = 0.4 + 0.28*Math.sin(M.tPhase/90);
+    ctx.save();
+    ctx.strokeStyle=`rgba(255,92,122,${clamp(pulse,0.2,0.7)})`;
+    ctx.lineWidth=3;
+    ctx.beginPath(); ctx.arc(tc.x,tc.y,rad,0,Math.PI*2); ctx.stroke();
+    const gl=ctx.createRadialGradient(tc.x,tc.y,2,tc.x,tc.y,rad);
+    gl.addColorStop(0,`rgba(255,92,122,${clamp(pulse*0.35,0.1,0.3)})`);
+    gl.addColorStop(1,"rgba(255,92,122,0)");
+    ctx.fillStyle=gl; ctx.beginPath(); ctx.arc(tc.x,tc.y,rad,0,Math.PI*2); ctx.fill();
+    ctx.restore();
   }
   // decoy zone for feints — deterministic per shot so it doesn't jump around
   function guessDecoyCol(){ return (M.targetCol+2)%3; }
@@ -1480,7 +1405,7 @@
   function ballPos(){
     // returns {x,y,r} interpolated from taker to target zone
     const g=goalRect();
-    const start={ x:VW/2, y:VH*0.30 + (VH-VH*0.30)*0.18 - 2 };
+    const sp=spotScreen(), start={ x:sp.x, y:sp.y };
     let col=M.targetCol, row=M.targetRow;
     // feint: before switch use decoy, after switch use real
     if(M.willFeint){
@@ -1495,7 +1420,7 @@
     // add an arc: lift then drop
     const arc=Math.sin(t*Math.PI)*(g.h*0.10);
     const y=start.y+(end.y-start.y)*te - arc;
-    const r=3 + te*Math.min(26, g.w*0.05);
+    const r=sp.r + te*(gloveSize().w*0.42 - sp.r);
     return {x,y,r,t};
   }
 
@@ -1510,16 +1435,13 @@
         bp.x += M.saveDir* (60+M.ballDrift)*k;
         bp.y -= 40*k; bp.r*=(1-0.2*k);
       } else {
-        bp.y += 30*k; bp.r*=(1+0.1*k);
+        bp.r*=(1+0.9*k); bp.a=1-k;              // past the keeper and into the net behind
       }
     } else {
       bp=ballPos();
     }
-    // shadow on pitch
-    ctx.fillStyle="rgba(0,0,0,0.28)";
-    ctx.beginPath(); ctx.ellipse(bp.x, bp.y+bp.r*0.9, bp.r*0.9, bp.r*0.34,0,0,Math.PI*2); ctx.fill();
-    // ball — original panelled look
     ctx.save(); ctx.translate(bp.x,bp.y);
+    if(bp.a!=null) ctx.globalAlpha=clamp(bp.a,0,1);
     if(imgReady(IMG.ball)){
       ctx.rotate(bp.t*6);
       const d=bp.r*2.1;
@@ -1543,21 +1465,16 @@
     if(G.screen!=="s-match") return;
     if(M.phase==="idle") return;
     const x=M.rgx, y=M.rgy;
-    const g=goalRect();
-    const gw=g.w/3*0.44, gh=g.h/3*0.52;
+    const gs=gloveSize(), gw=gs.w, gh=gs.h, apart=1.35;
     // lean the hands toward the direction they're chasing
     const tilt=clamp((M.gx-M.rgx)/70,-0.5,0.5);
-    // soft grounded shadow under the pair
-    ctx.save(); ctx.globalAlpha=0.25; ctx.fillStyle="#000";
-    ctx.beginPath(); ctx.ellipse(x, y+gh*1.25, gw*1.7, gh*0.35, 0,0,Math.PI*2); ctx.fill();
-    ctx.restore();
     if(imgReady(IMG.gloveCy) && imgReady(IMG.gloveMg)){
       const sw=gw*1.85, sh=sw*1.2;
-      gloveSprite(IMG.gloveCy, x-gw*1.0, y, sw, sh, -0.10 + tilt); // left hand, cyan
-      gloveSprite(IMG.gloveMg, x+gw*1.0, y, sw, sh,  0.10 + tilt); // right hand, magenta
+      gloveSprite(IMG.gloveCy, x-gw*apart, y, sw, sh, -0.10 + tilt); // left hand, cyan
+      gloveSprite(IMG.gloveMg, x+gw*apart, y, sw, sh,  0.10 + tilt); // right hand, magenta
     } else {
-      drawOneGlove(x-gw*0.95, y, gw,gh, -1, tilt);
-      drawOneGlove(x+gw*0.95, y, gw,gh,  1, tilt);
+      drawOneGlove(x-gw*apart, y, gw,gh, -1, tilt);
+      drawOneGlove(x+gw*apart, y, gw,gh,  1, tilt);
     }
   }
   function gloveSprite(img, cx, cy, w, h, rot){
@@ -1662,9 +1579,11 @@
     }
     drawBackground();
     drawPitch();
-    drawGoalFrame();
+    drawTaker();
+    drawTell();
     drawTrail();
     drawBall();
+    drawGoalEdges();
     drawGloves();
     drawRipple();
     drawParticles();
@@ -1700,6 +1619,7 @@
     if(M.shake>0.2) M.shake*=Math.pow(0.86, dt/16.67); else M.shake=0;
     if(M.flashA>0.01) M.flashA=Math.max(0, M.flashA-(dt/16.67)*0.045); else M.flashA=0;
     if(M.ripple){ M.ripple.age+=dt; if(M.ripple.age>=M.ripple.life) M.ripple=null; }
+    M.hype*=Math.exp(-dt/650);
 
     if(M.phase==="windup"){
       if(M.tPhase>WINDUP_MS){ M.phase="flight"; M.tPhase=0; M.ballDrift=rint(0,40); Sound.kick(); }
