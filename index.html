@@ -1192,8 +1192,734 @@
 
   /* ---------- render match ---------- */
   /*@@BG-START@@*/
-  function seedCrowd(){}
-  function drawBackground(){ ctx.fillStyle="#0a1030"; ctx.fillRect(0,0,VW,cam().hz+2); }
+  /* =====================================================================================
+     LAST LINE — stadium backdrop
+     Everything above and behind the pitch: night sky, floodlight rigs, a three-sided
+     bowl of stands with a living crowd, roof, tier fascia and advertising boards.
+
+     Geometry: the whole bowl is described on the "far wall" (the plane 112 m away) in
+     px, as u = offset from the screen centre and v = height above the horizon. The side
+     stands are that same profile extruded toward the camera: a far-wall point (u, v)
+     seen nearer appears at (cx + u*t, hz - v*t) with t = 112 m / distance, and things
+     there are t times bigger. So t = 1 is the far stand and t > 1 runs down the sides.
+
+     Static parts are painted once into three offscreen layers (back, tier fascia, front)
+     and supporters are pre-painted sprites, so a frame is a few dozen drawImage calls:
+     back layer, upper-tier crowd, fascia layer, lower-tier crowd, flags, front layer.
+     ===================================================================================== */
+
+  const BG_INK = "#060814", BG_MID = "#0a0f24", BG_CYAN = "#24e6c8";
+  const BG_MAG = "#ff2e88", BG_AMB = "#ffcf5c", BG_CHALK = "#eef3ff";
+  const BG_FONT = "Oswald, 'Arial Narrow', 'Share Tech Mono', sans-serif";
+  const BG_ROWS_LOWER = 4, BG_ROWS_UPPER = 4;      // crowd rows in each tier
+  const BG_HEADS = [                                // skin + hair pairs
+    { skin: "#f6cfa6", hair: "#7a4a26" }, { skin: "#e3ab7b", hair: "#2a1d1e" },
+    { skin: "#a86f47", hair: "#1a141c" }, { skin: "#f2c79c", hair: "#e0ad4a" },
+    { skin: "#7a4e34", hair: "#120e16" },
+  ];
+  const BG_NEUTRAL = ["#2c3566", "#3d4679", "#57608f"];
+  const BG_BOARDS = [                               // invented advertising boards
+    { t: "LAST LINE", bg: BG_MID, fg: BG_CYAN },
+    { t: "KEEP IT OUT", bg: BG_MAG, fg: BG_CHALK },
+    { t: "MERIDIAN DIVISION", bg: BG_CHALK, fg: BG_MID },
+    { t: "SAFE HANDS", bg: BG_AMB, fg: BG_INK },
+    { t: "HOLD THE LINE", bg: "#131b45", fg: BG_AMB },
+    { t: "NO WAY THROUGH", bg: BG_CYAN, fg: BG_INK },
+  ];
+
+  // All mutable state lives here.
+  const BG_S = {
+    L: null, geoKey: "", layerKey: "", fontOk: false, frame: 0,
+    back: null, mid: null, front: null, layerW: 0, layerH: 0,   // static layers
+    atlasS: null, atlasL: null,                                 // supporter sprites
+    rows: [], flags: [], clubs: null,
+  };
+
+  /* ---------- small helpers ---------- */
+
+  // Deterministic random stream, so the static layer looks the same after a resize.
+  function BG_rng(seed) {
+    let s = seed >>> 0;
+    return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+  }
+
+  function BG_hex(h) {
+    let s = String(h || "#888").replace("#", "");
+    if (s.length === 3) s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];
+    const n = parseInt(s, 16) || 0;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function BG_mix(a, b, k) {
+    return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+  }
+
+  function BG_css(c) { return "rgb(" + Math.round(c[0]) + "," + Math.round(c[1]) + "," + Math.round(c[2]) + ")"; }
+
+  // A shirt colour as it reads under floodlights: near-black kits are lifted to a
+  // charcoal so they do not vanish into the dark stand.
+  function BG_shirt(hex) {
+    let c = BG_hex(hex);
+    const lum = (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) / 255;
+    if (lum < 0.22) c = BG_mix(c, [150, 160, 205], 0.34 - lum * 0.6);
+    return BG_css(c);
+  }
+
+  function BG_dpr() {
+    if (typeof DPR === "number" && DPR > 0) return DPR;
+    return ctx.getTransform().a || 1;
+  }
+
+  /* ---------- layout: every measurement derives from VW, VH and cam() ---------- */
+
+  function BG_layout() {
+    const c = cam(), band = standBand();
+    const hz = c.hz, cx = VW / 2, f = c.f;
+    const u0 = 40 * f / 112;                        // side stands start 40 m off centre
+    const vB = VH * 0.032;                          // advertising board height
+    const vTop = Math.max(hz - band.top, vB * 4);   // top of the crowd (= top of standBand)
+    const nRows = BG_ROWS_LOWER + BG_ROWS_UPPER;
+    const U = (vTop - vB) / (nRows + 1.4);          // one crowd row = one person, in px
+    const vFa = vB + (BG_ROWS_LOWER + 0.3) * U;     // tier fascia, bottom and top
+    const vFb = vFa + 0.7 * U;
+    const rake = 1.1;                               // how fast the tiers step back
+    const uAt = (v) => u0 + (v - vB) * rake;        // corner seam: stand edge at height v
+    const uTop = uAt(vTop);
+    const vRf = vTop + VH * 0.034;                  // roof front edge (higher, further in)
+    const uRf = Math.max(uTop - VH * 0.11, u0 * 0.9);
+    const tEdge = (VW / 2) / u0;                    // t where the side boards leave the screen
+    const rows = [];                                // top row first (painter's order)
+    for (let j = BG_ROWS_UPPER - 1; j >= 0; j--) rows.push({ v: vFb + j * U });
+    for (let r = BG_ROWS_LOWER - 1; r >= 0; r--) rows.push({ v: vB + r * U });
+    return {
+      hz, cx, f, u0, vB, vTop, U, vFa, vFb, uAt, uTop, vRf, uRf, rows,
+      T: tEdge * 1.7 + 1, tEdge, px: VH / 640,
+      rig: Math.min(VH, VW * 1.25) / 640,            // floodlight rig scale (smaller on phones)
+      edge: VH * 0.009,                             // roof edge thickness
+      aisleU: 9.2 * U,                              // aisle spacing along the far stand
+      aisleZ: 0.15 * f,                             // aisle spacing down the side stands
+    };
+  }
+
+  /* ---------- crowd ---------- */
+
+  // Called at the start of every match (and again whenever the layout changes).
+  function seedCrowd() {
+    const home = M.homeIsMe ? CLUBS[G.myId] : CLUBS[M.oppId];
+    const away = M.homeIsMe ? CLUBS[M.oppId] : CLUBS[G.myId];
+    BG_S.clubs = [home.c1, home.c2, away.c1, away.c2].concat(BG_NEUTRAL).map(BG_shirt);
+    BG_S.L = BG_layout();
+    BG_S.geoKey = VW + "x" + VH;
+    BG_S.layerKey = "";                         // sprites carry the club colours: repaint
+    BG_buildCrowd();
+  }
+
+  function BG_person(x, y, s, team) {
+    // team: 0 home, 1 away, 2 neutral  ->  col indexes BG_S.clubs
+    const r = rnd(), k = rnd();
+    const col = team === 0 ? (r < 0.72 ? 0 : 1) : team === 1 ? (r < 0.68 ? 2 : 3) : 4 + rint(0, 2);
+    return {
+      x: x, y: y, s: s * (0.92 + rnd() * 0.16), col: col, head: rint(0, BG_HEADS.length - 1),
+      // kind: 0 just bounces, 1 throws arms up, 2 holds a scarf overhead (club fans only)
+      kind: k < 0.4 ? 0 : (k < 0.78 || col > 3 ? 1 : 2),
+      dy: rnd() * 0.07, mv: BG_mover(),
+    };
+  }
+
+  // Personal animation clock: phase, bob speed, how hard it bounces, and the hype level
+  // at which the arms go up.
+  function BG_mover() {
+    return { ph: rnd() * 6.283, spd: 1.4 + rnd() * 1.4, ex: 0.55 + rnd() * 0.45, thr: rnd() * 0.95 };
+  }
+
+  function BG_buildCrowd() {
+    const L = BG_S.L, out = [], flags = [];
+    const pickTeam = (awayBlock) => {
+      const r = rnd();
+      if (awayBlock) return r < 0.86 ? 1 : 2;
+      return r < 0.8 ? 0 : 2;
+    };
+    L.rows.forEach((row, ri) => {
+      const sidePeople = [], v = row.v, uE = L.uAt(v), step = L.U * 0.92;
+      // far stand: a straight row; the away end is the block on the right. Every third
+      // person shares a "strip" that is pre-rendered and animated as one piece.
+      const strips = [0, 1, 2].map(() => ({ people: [], mv: BG_mover(), cv: null, x0: 0, w: 0, h: 0, hb: 0, ay: 0, skip: 0 }));
+      const n = Math.ceil(uE / step) + 1;
+      for (let i = -n; i <= n; i++) {
+        const u = (i + (ri % 2) * 0.5) * step;
+        if (Math.abs(u) > uE - step * 0.45 || Math.abs(u) > VW / 2 + L.U) continue;
+        const a = Math.abs(u) / L.aisleU - 0.5;
+        if (Math.abs(a - Math.round(a)) * L.aisleU < step * 0.5) continue;   // stairway
+        const p = BG_person(L.cx + u + (rnd() - 0.5) * L.U * 0.12, L.hz - v, L.U, pickTeam(u > uE * 0.5));
+        strips[(i + n) % 3].people.push(p);
+        if (ri % 2 === 1 && rnd() < 0.03 && p.col < 4) flags.push(BG_flag(p));
+      }
+      // side stands: the same row running toward the camera, people growing with t
+      const g = step / uE;
+      for (let side = -1; side <= 1; side += 2) {
+        let t = 1 + g * (0.55 + (ri % 2) * 0.5);
+        for (let guard = 0; guard < 400; guard++, t *= 1 + g) {
+          const s = L.U * t;
+          if (uE * t - s > VW / 2 || v * t - 0.2 * s > L.hz) break;          // off screen
+          const z = L.f / t, a = (L.f - z) / L.aisleZ - 0.5;
+          if (Math.abs(a - Math.round(a)) * L.aisleZ < z * g * 0.5) continue; // stairway
+          const p = BG_person(L.cx + side * uE * t, L.hz - v * t, s, pickTeam(false));
+          sidePeople.push(p);
+          if (ri % 2 === 0 && rnd() < 0.04 && p.col < 4) flags.push(BG_flag(p));
+        }
+      }
+      out.push({ y: L.hz - v, strips: strips, side: sidePeople });
+    });
+    BG_S.rows = out;
+    BG_S.flags = flags;
+  }
+
+  function BG_flag(p) {
+    return {
+      x: p.x, y: p.y - p.s * 0.8, s: p.s, ph: rnd() * 6.283, dir: rnd() < 0.5 ? -1 : 1,
+      c1: BG_S.clubs[p.col], c2: BG_S.clubs[p.col ^ 1],
+    };
+  }
+
+  /* Supporters are sprites. Every shirt colour x head x pose is painted once into an
+     atlas (at two sizes: far stand and the bigger side-stand figures), so a frame is
+     just one drawImage per person. Poses: 0 idle, 1-2 arms up (leaning left/right),
+     3-4 scarf held overhead (tilted left/right). */
+  const BG_POSES = 5;
+
+  // One supporter, head and shoulders, drawn around its anchor (0,0) = middle of the
+  // row line. S = shoulder-to-shoulder unit in px. The body runs on below the row line
+  // so that a figure can bounce upward without showing a gap underneath.
+  function BG_paintSprite(g, S, shirt, alt, head, pose) {
+    const o = Math.max(1, S * 0.09), ys = -0.72 * S, hy = ys - 0.17 * S;
+    const inked = (fill) => { g.strokeStyle = BG_INK; g.lineWidth = o * 2; g.stroke(); g.fillStyle = fill; g.fill(); };
+    const limb = (x0, y0, x1, y1, w, col) => {
+      g.lineCap = "round";
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1);
+      g.strokeStyle = BG_INK; g.lineWidth = w + o * 2; g.stroke();
+      g.strokeStyle = col; g.lineWidth = w; g.stroke();
+    };
+    g.lineJoin = "round";
+    // raised arms go behind the body
+    let lx = 0, rx = 0, ly = 0, ry = 0;
+    if (pose > 0) {
+      const d = pose % 2 ? -1 : 1;
+      if (pose < 3) { lx = (-0.46 + d * 0.13) * S; rx = (0.46 + d * 0.13) * S; ly = ry = ys - 0.8 * S; }
+      else { lx = -0.62 * S; rx = 0.62 * S; ly = ys - (0.8 + d * 0.11) * S; ry = ys - (0.8 - d * 0.11) * S; }
+      limb(-0.3 * S, ys + 0.22 * S, lx, ly, 0.17 * S, shirt);
+      limb(0.3 * S, ys + 0.22 * S, rx, ry, 0.17 * S, shirt);
+    }
+    // round-shouldered body
+    const hw = 0.4 * S, r = 0.26 * S, yb = 0.6 * S;
+    g.beginPath();
+    g.moveTo(-hw, yb); g.lineTo(-hw, ys + r);
+    g.quadraticCurveTo(-hw, ys, -hw + r, ys);
+    g.lineTo(hw - r, ys);
+    g.quadraticCurveTo(hw, ys, hw, ys + r);
+    g.lineTo(hw, yb);
+    g.closePath();
+    inked(shirt);
+    // head with a cap of hair
+    g.beginPath(); g.arc(0, hy, 0.25 * S, 0, 6.2832);
+    inked(head.skin);
+    g.beginPath(); g.arc(0, hy, 0.25 * S, Math.PI + 0.12, 2 * Math.PI - 0.12); g.closePath();
+    g.fillStyle = head.hair; g.fill();
+    if (pose > 0 && pose < 3) {                      // open hands
+      for (const x of [lx, rx]) { g.beginPath(); g.arc(x, ly, 0.11 * S, 0, 6.2832); inked(head.skin); }
+    } else if (pose >= 3) {                          // bar scarf pulled tight
+      g.lineCap = "butt";
+      const bar = (a, b, w, col) => {
+        g.beginPath();
+        g.moveTo(lx + (rx - lx) * a, ly + (ry - ly) * a); g.lineTo(lx + (rx - lx) * b, ly + (ry - ly) * b);
+        g.strokeStyle = col; g.lineWidth = w; g.stroke();
+      };
+      bar(-0.08, 1.08, 0.24 * S + o * 2, BG_INK);
+      bar(-0.05, 1.05, 0.24 * S, alt);
+      for (let i = 0; i < 3; i++) bar(0.1 + i * 0.32, 0.26 + i * 0.32, 0.24 * S, shirt);
+    }
+  }
+
+  // Paint every sprite variant at unit size S (device px). Row = shirt colour,
+  // column = head * BG_POSES + pose.
+  function BG_buildAtlas(S) {
+    const cw = Math.ceil(1.8 * S) + 2, ch = Math.ceil(2.55 * S) + 2;
+    const ax = cw / 2, ay = Math.ceil(1.92 * S) + 1;
+    const cv = document.createElement("canvas");
+    cv.width = cw * BG_HEADS.length * BG_POSES; cv.height = ch * BG_S.clubs.length;
+    const g = cv.getContext("2d");
+    BG_S.clubs.forEach((shirt, c) => {
+      const alt = BG_S.clubs[c < 4 ? c ^ 1 : 0];
+      BG_HEADS.forEach((head, h) => {
+        for (let pose = 0; pose < BG_POSES; pose++) {
+          const x = (h * BG_POSES + pose) * cw, y = c * ch;
+          g.save();
+          g.beginPath(); g.rect(x, y, cw, ch); g.clip();
+          g.translate(x + ax, y + ay);
+          BG_paintSprite(g, S, shirt, alt, head, pose);
+          g.restore();
+        }
+      });
+    });
+    return { cv: cv, S: S, cw: cw, ch: ch, ax: ax, ay: ay };
+  }
+
+  // The far stand has hundreds of small figures, so each row is baked into three
+  // interleaved strips (neighbours sit on different strips and so move independently).
+  // A strip holds two frames stacked vertically: everyone idle, and arms/scarves up.
+  function BG_buildStrips() {
+    const A = BG_S.atlasS, L = BG_S.L, dpr = BG_dpr();
+    const hb = Math.ceil(A.ch * 1.16) + 2, ay = Math.ceil(A.ay * 1.16) + 1;     // device px
+    for (const row of BG_S.rows) for (const st of row.strips) {
+      st.cv = null;
+      if (!st.people.length) continue;
+      let lo = Infinity, hi = -Infinity;
+      for (const p of st.people) { lo = Math.min(lo, p.x); hi = Math.max(hi, p.x); }
+      st.x0 = Math.floor(lo - L.U * 1.1);
+      const cv = document.createElement("canvas");
+      cv.width = Math.ceil((hi + L.U * 1.1 - st.x0) * dpr); cv.height = hb * 2;
+      const g = cv.getContext("2d");
+      for (let frame = 0; frame < 2; frame++) for (const p of st.people) {
+        const k = p.s * dpr / A.S;
+        const pose = frame && p.kind ? p.kind * 2 - (rnd() < 0.5 ? 1 : 0) : 0;
+        g.drawImage(A.cv, (p.head * BG_POSES + pose) * A.cw, p.col * A.ch, A.cw, A.ch,
+          (p.x - st.x0) * dpr - A.ax * k, frame * hb + ay - (A.ay + p.dy * A.S) * k, A.cw * k, A.ch * k);
+      }
+      st.cv = cv; st.hb = hb; st.w = cv.width / dpr; st.h = hb / dpr; st.ay = ay / dpr;
+      st.skip = Math.max(0, Math.floor(ay - 1.5 * A.S));     // empty headroom above idle heads
+    }
+  }
+
+  // This frame's motion for one mover, in units of body size: BG_MV.lift (up), BG_MV.dx
+  // (sideways) and BG_MV.up (arms raised). Idle is a slow bob; hype adds a pogo.
+  const BG_MV = { lift: 0, dx: 0, up: false, lean: 0 };
+  function BG_motion(m, tt, hype) {
+    BG_MV.lift = Math.sin(tt * m.spd + m.ph) * 0.06;
+    BG_MV.dx = Math.sin(tt * m.spd * 0.7 + m.ph * 1.7) * 0.06;
+    BG_MV.up = false;
+    if (hype > 0.01) {
+      BG_MV.lift += Math.abs(Math.sin(tt * 6.5 + m.ph * 0.4)) * 0.4 * hype * m.ex;
+      BG_MV.up = hype * 1.5 - m.thr > 0.15;
+      BG_MV.lean = Math.sin(tt * 8 * m.ex + m.ph);
+    }
+  }
+
+  // Draw crowd rows [from, to) (row 0 is the top row).
+  function BG_drawRows(from, to) {
+    const tt = M.now * 0.001, hype = clamp(M.hype || 0, 0, 1), still = !!REDUCED;
+    const small = BG_S.atlasS, big = BG_S.atlasL, U = BG_S.L.U, split = U * 1.3;
+    BG_MV.lift = BG_MV.dx = 0; BG_MV.up = false;             // the pose used when still
+    for (let ri = from; ri < to; ri++) {
+      const row = BG_S.rows[ri];
+      // far stand strips
+      for (const st of row.strips) {
+        if (!st.cv) continue;
+        if (!still) BG_motion(st.mv, tt, hype);
+        const wave = BG_MV.up ? BG_MV.lean * 0.07 : 0;
+        const sy = BG_MV.up ? 0 : st.skip, cut = sy * st.h / st.hb;   // idle frame needs no headroom
+        ctx.drawImage(st.cv, 0, BG_MV.up ? st.hb : sy, st.cv.width, st.hb - sy,
+          st.x0 + (BG_MV.dx + wave) * U, row.y - st.ay - BG_MV.lift * U + cut, st.w, st.h - cut);
+      }
+      // side stands: one sprite per person
+      for (let i = 0; i < row.side.length; i++) {
+        const p = row.side[i], s = p.s;
+        if (!still) BG_motion(p.mv, tt, hype);
+        const pose = BG_MV.up && p.kind ? p.kind * 2 - (BG_MV.lean > 0 ? 1 : 0) : 0;
+        const A = s > split ? big : small, k = s / A.S;      // atlas px -> screen px
+        ctx.drawImage(A.cv, (p.head * BG_POSES + pose) * A.cw, p.col * A.ch, A.cw, A.ch,
+          p.x + BG_MV.dx * s - A.ax * k, p.y - (BG_MV.lift + p.dy) * s - A.ay * k, A.cw * k, A.ch * k);
+      }
+    }
+  }
+
+  // Big two-tone flags on poles, waving above the crowd.
+  function BG_drawFlags() {
+    const tt = M.now * 0.001, hype = clamp(M.hype || 0, 0, 1), still = !!REDUCED;
+    ctx.lineJoin = "round";
+    for (const f of BG_S.flags) {
+      const s = f.s, d = f.dir;
+      const w = still ? 0 : tt * (2.2 + hype * 3) + f.ph;
+      const lean = d * 0.16 + (still ? 0 : Math.sin(w * 0.6) * (0.14 + 0.2 * hype));
+      const px = Math.sin(lean), py = -Math.cos(lean);          // pole direction
+      const tx = f.x + px * 2.9 * s, ty = f.y + py * 2.9 * s;   // pole tip
+      const len = 1.9 * s * d, hgt = 1.25 * s;
+      const r1 = Math.sin(w) * 0.28 * s, r2 = Math.cos(w * 1.3) * 0.22 * s;
+      // cloth between fractions a..b of its height (so the stripe reuses the shape)
+      const cloth = (a, b) => {
+        const ax = tx - px * hgt * a, ay = ty - py * hgt * a;
+        const bx = tx - px * hgt * b, by = ty - py * hgt * b;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.bezierCurveTo(ax + len * 0.35, ay + r1, ax + len * 0.7, ay - r1, ax + len, ay + r2);
+        ctx.lineTo(bx + len, by + r2);
+        ctx.bezierCurveTo(bx + len * 0.7, by - r1, bx + len * 0.35, by + r1, bx, by);
+        ctx.closePath();
+      };
+      ctx.strokeStyle = BG_INK;
+      ctx.lineWidth = Math.max(2.4, 0.3 * s);
+      ctx.beginPath(); ctx.moveTo(f.x, f.y); ctx.lineTo(tx, ty); ctx.stroke();
+      cloth(0, 1); ctx.stroke();
+      ctx.fillStyle = f.c1; ctx.fill();
+      cloth(0.36, 0.66); ctx.fillStyle = f.c2; ctx.fill();
+      ctx.strokeStyle = "#c9d2f2";
+      ctx.lineWidth = Math.max(1, 0.1 * s);
+      ctx.beginPath(); ctx.moveTo(f.x, f.y); ctx.lineTo(tx, ty); ctx.stroke();
+    }
+  }
+
+  /* ---------- static layers ---------- */
+
+  // One band of the bowl between profile points (ua,va) and (ub,vb):
+  // the far-wall piece plus the two side-stand pieces extruded toward the camera.
+  function BG_band(g, L, ua, va, ub, vb, farFill, sideFill) {
+    const cx = L.cx, hz = L.hz, T = L.T;
+    g.fillStyle = farFill;
+    g.beginPath();
+    g.moveTo(cx - ua, hz - va); g.lineTo(cx + ua, hz - va);
+    g.lineTo(cx + ub, hz - vb); g.lineTo(cx - ub, hz - vb);
+    g.closePath(); g.fill();
+    g.fillStyle = sideFill;
+    for (let s = -1; s <= 1; s += 2) {
+      g.beginPath();
+      g.moveTo(cx + s * ua, hz - va); g.lineTo(cx + s * ub, hz - vb);
+      g.lineTo(cx + s * ub * T, hz - vb * T); g.lineTo(cx + s * ua * T, hz - va * T);
+      g.closePath(); g.fill();
+    }
+  }
+
+  // A line that runs round the bowl at profile point (u,v): far wall + both sides.
+  function BG_ring(g, L, u, v) {
+    g.beginPath();
+    g.moveTo(L.cx - u * L.T, L.hz - v * L.T);
+    g.lineTo(L.cx - u, L.hz - v);
+    g.lineTo(L.cx + u, L.hz - v);
+    g.lineTo(L.cx + u * L.T, L.hz - v * L.T);
+    g.stroke();
+  }
+
+  function BG_paintSky(g, L) {
+    const roofY = L.hz - L.vRf, R = BG_rng(77);
+    const sky = g.createLinearGradient(0, 0, 0, roofY);
+    sky.addColorStop(0, BG_INK);
+    sky.addColorStop(0.5, "#0c1230");
+    sky.addColorStop(1, "#1f2466");
+    g.fillStyle = sky;
+    g.fillRect(0, 0, VW, L.hz + 6);
+    // stars
+    for (let i = 0; i < 70; i++) {
+      const x = R() * VW, y = R() * roofY * 0.9, r = (0.5 + R() * 0.9) * L.px;
+      g.fillStyle = "rgba(238,243,255," + (0.25 + R() * 0.55).toFixed(2) + ")";
+      g.beginPath(); g.arc(x, y, r, 0, 6.2832); g.fill();
+    }
+    // magenta haze hanging over the bowl
+    g.save();
+    g.translate(L.cx, roofY);
+    g.scale(1, 0.34);
+    const hz = g.createRadialGradient(0, 0, 0, 0, 0, VW * 0.62);
+    hz.addColorStop(0, "rgba(255,46,136,0.34)");
+    hz.addColorStop(0.5, "rgba(140,60,200,0.14)");
+    hz.addColorStop(1, "rgba(140,60,200,0)");
+    g.fillStyle = hz;
+    g.fillRect(-VW, -VW, VW * 2, VW);
+    g.restore();
+  }
+
+  // Where the two floodlight rigs stand (behind the far corners of the roof).
+  function BG_rigs(L) {
+    const off = Math.min(L.uRf * 0.82, VW / 2 - 52 * L.rig);
+    const y = L.hz - L.vRf - 40 * L.rig;
+    return [{ x: L.cx - off, y: y, dir: 1 }, { x: L.cx + off, y: y, dir: -1 }];
+  }
+
+  function BG_paintRig(g, L, rig) {
+    const u = L.rig, baseY = L.hz - L.vRf, w = 66 * u, h = 33 * u;
+    // lattice mast
+    g.lineJoin = "round";
+    g.strokeStyle = BG_INK; g.fillStyle = "#232c63"; g.lineWidth = 2 * u;
+    g.beginPath();
+    g.moveTo(rig.x - 6 * u, baseY + 4); g.lineTo(rig.x - 3 * u, rig.y);
+    g.lineTo(rig.x + 3 * u, rig.y); g.lineTo(rig.x + 6 * u, baseY + 4);
+    g.closePath(); g.fill(); g.stroke();
+    // lamp panel, tilted toward the pitch
+    g.save();
+    g.translate(rig.x, rig.y);
+    g.rotate(rig.dir * 0.1);
+    g.fillStyle = "#151c48"; g.strokeStyle = BG_INK; g.lineWidth = 2.5 * u;
+    BG_roundRect(g, -w / 2, -h / 2, w, h, 4 * u);
+    g.fill(); g.stroke();
+    const cols = 6, rws = 3, r = Math.min(w / cols, h / rws) * 0.33;
+    for (let j = 0; j < rws; j++) for (let i = 0; i < cols; i++) {
+      const x = -w / 2 + (i + 0.5) * w / cols, y = -h / 2 + (j + 0.5) * h / rws;
+      g.fillStyle = BG_AMB; g.beginPath(); g.arc(x, y, r * 1.25, 0, 6.2832); g.fill();
+      g.fillStyle = "#fffbe8"; g.beginPath(); g.arc(x, y, r * 0.8, 0, 6.2832); g.fill();
+    }
+    g.restore();
+  }
+
+  function BG_roundRect(g, x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+
+  function BG_paintRoof(g, L) {
+    const cx = L.cx, hz = L.hz, u = L.px;
+    const under = g.createLinearGradient(0, hz - L.vTop, 0, hz - L.vRf);
+    under.addColorStop(0, "#0b1030"); under.addColorStop(1, "#27307a");
+    BG_band(g, L, L.uTop, L.vTop, L.uRf, L.vRf, under, "#1a2259");
+    // trusses
+    g.strokeStyle = "#39449a"; g.lineCap = "butt";
+    const gap = L.aisleU * 0.5;
+    g.lineWidth = 1.6 * u;
+    g.beginPath();
+    for (let x = gap / 2; x < L.uTop; x += gap) for (let s = -1; s <= 1; s += 2) {
+      g.moveTo(cx + s * x, hz - L.vTop); g.lineTo(cx + s * x * L.uRf / L.uTop, hz - L.vRf);
+    }
+    g.stroke();
+    for (let z = L.f - L.aisleZ * 0.25; z > L.f / L.T; z -= L.aisleZ * 0.5) {
+      const t = L.f / z;
+      g.lineWidth = 1.6 * u * t;
+      g.beginPath();
+      for (let s = -1; s <= 1; s += 2) {
+        g.moveTo(cx + s * L.uTop * t, hz - L.vTop * t); g.lineTo(cx + s * L.uRf * t, hz - L.vRf * t);
+      }
+      g.stroke();
+    }
+    // front edge: a pale fascia with a neon line under it
+    BG_band(g, L, L.uRf, L.vRf, L.uRf, L.vRf + L.edge, "#5a66b8", "#4450a0");
+    g.lineJoin = "miter";
+    g.strokeStyle = BG_INK; g.lineWidth = 2 * u;
+    BG_ring(g, L, L.uRf, L.vRf + L.edge);
+    g.save();
+    g.shadowColor = BG_CYAN; g.shadowBlur = 8 * u * BG_dpr();
+    g.strokeStyle = BG_CYAN; g.lineWidth = 2 * u;
+    BG_ring(g, L, L.uRf, L.vRf);
+    g.restore();
+  }
+
+  function BG_paintStands(g, L) {
+    const cx = L.cx, hz = L.hz, u = L.px, U = L.U;
+    // seating bowl (mostly hidden by the crowd; shows in the stairways)
+    const seats = g.createLinearGradient(0, hz - L.vB, 0, hz - L.vTop);
+    seats.addColorStop(0, "#1a2358"); seats.addColorStop(1, "#0b102c");
+    BG_band(g, L, L.u0, 0, L.uTop, L.vTop, seats, "#121a45");
+    // stairways
+    g.strokeStyle = "#3a4590"; g.lineCap = "butt";
+    g.lineWidth = U * 0.42;
+    g.beginPath();
+    for (let x = L.aisleU / 2; x < L.uTop; x += L.aisleU) for (let s = -1; s <= 1; s += 2) {
+      g.moveTo(cx + s * x, hz - L.vB); g.lineTo(cx + s * x, hz - L.vTop);
+    }
+    g.stroke();
+    for (let z = L.f - L.aisleZ / 2; z > L.f / L.T; z -= L.aisleZ) {
+      const t = L.f / z;
+      g.lineWidth = U * 0.42 * t * 0.6;
+      g.beginPath();
+      for (let s = -1; s <= 1; s += 2) {
+        g.moveTo(cx + s * L.u0 * t, hz - L.vB * t); g.lineTo(cx + s * L.uTop * t, hz - L.vTop * t);
+      }
+      g.stroke();
+    }
+    // corner seams, so the three stands read as separate planes
+    g.strokeStyle = BG_INK; g.lineWidth = 2 * u;
+    g.beginPath();
+    for (let s = -1; s <= 1; s += 2) { g.moveTo(cx + s * L.u0, hz); g.lineTo(cx + s * L.uTop, hz - L.vTop); }
+    g.stroke();
+  }
+
+  // Drawn between the two tiers of crowd: the roof's shadow on the upper tier, then the
+  // balcony fascia with its LED ribbon (which hides the feet of the upper front row).
+  function BG_paintFascia(g, L) {
+    const cx = L.cx, hz = L.hz, u = L.px, U = L.U;
+    const shade = g.createLinearGradient(0, hz - L.vFb, 0, hz - L.vTop - U * 0.4);
+    shade.addColorStop(0, "rgba(8,11,32,0.05)"); shade.addColorStop(1, "rgba(8,11,32,0.24)");
+    BG_band(g, L, L.uAt(L.vFb), L.vFb, L.uTop + U * 0.4, L.vTop + U * 0.4, shade, "rgba(8,11,32,0.12)");
+    const ua = L.uAt(L.vFa), ub = L.uAt(L.vFb), vm = (L.vFa + L.vFb) / 2, um = L.uAt(vm);
+    BG_band(g, L, ua, L.vFa, ub, L.vFb, "#232d70", "#1b2460");
+    g.strokeStyle = BG_INK; g.lineWidth = 1.5 * u; g.lineJoin = "miter";
+    BG_ring(g, L, ua, L.vFa);
+    g.strokeStyle = "#7f8bd8";
+    BG_ring(g, L, ub, L.vFb);
+    const dash = U * 2.6, gapD = U * 0.9, leds = [BG_CYAN, BG_MAG];
+    g.lineWidth = U * 0.2;
+    let k = 0;
+    for (let x = -um + gapD; x < um - gapD; x += dash + gapD, k++) {
+      g.strokeStyle = leds[k % 2];
+      g.beginPath(); g.moveTo(cx + x, hz - vm); g.lineTo(cx + Math.min(x + dash, um - gapD), hz - vm); g.stroke();
+    }
+    for (let s = -1; s <= 1; s += 2) {
+      k = 0;
+      for (let z = L.f - gapD * 2; z > L.f / L.T; z -= (dash + gapD) * 2, k++) {
+        const t1 = L.f / z, t2 = L.f / Math.max(z - dash * 2, L.f / L.T);
+        g.strokeStyle = leds[k % 2];
+        g.lineWidth = U * 0.2 * (t1 + t2) / 2;
+        g.beginPath();
+        g.moveTo(cx + s * um * t1, hz - vm * t1); g.lineTo(cx + s * um * t2, hz - vm * t2);
+        g.stroke();
+      }
+    }
+  }
+
+  // Advertising boards along the far goal line and down both touchlines.
+  function BG_paintBoards(g, L) {
+    const cx = L.cx, hz = L.hz, u = L.px, vB = L.vB, dpr = BG_dpr();
+    const n = Math.max(2, Math.round(2 * L.u0 / (vB * 8)));
+    const W = 2 * L.u0 / n, F = vB * 0.66;
+    g.font = "600 " + F + "px " + BG_FONT;
+    g.textBaseline = "middle";
+    const fit = (b) => Math.min(1, W * 0.84 / g.measureText(b.t).width);
+    // far boards
+    g.textAlign = "center";
+    for (let i = 0; i < n; i++) {
+      const b = BG_BOARDS[i % BG_BOARDS.length], x = cx - L.u0 + i * W, k = fit(b);
+      g.fillStyle = b.bg;
+      g.fillRect(x, hz - vB, W, vB + 6);
+      g.save();
+      g.translate(x + W / 2, hz - vB * 0.47);
+      g.scale(k, k);
+      g.fillStyle = b.fg;
+      g.fillText(b.t, 0, 0);
+      g.restore();
+      g.fillStyle = BG_INK;
+      g.fillRect(x - u, hz - vB, 2 * u, vB + 6);
+    }
+    // side boards: same panels receding in depth; text is set one letter at a time
+    g.textAlign = "left";
+    for (let s = -1; s <= 1; s += 2) {
+      for (let j = 0; L.f - j * W > L.f / L.T && j < 12; j++) {
+        const b = BG_BOARDS[(j + (s > 0 ? n : n + 3)) % BG_BOARDS.length];
+        const zFar = L.f - j * W, zNear = Math.max(zFar - W, L.f / L.T);
+        const tF = L.f / zFar, tN = L.f / zNear;
+        g.fillStyle = b.bg;
+        g.beginPath();
+        g.moveTo(cx + s * L.u0 * tF, hz + 6); g.lineTo(cx + s * L.u0 * tF, hz - vB * tF);
+        g.lineTo(cx + s * L.u0 * tN, hz - vB * tN); g.lineTo(cx + s * L.u0 * tN, hz + 6);
+        g.closePath(); g.fill();
+        g.strokeStyle = BG_INK; g.lineWidth = 2 * u;
+        g.beginPath(); g.moveTo(cx + s * L.u0 * tF, hz + 6); g.lineTo(cx + s * L.u0 * tF, hz - vB * tF); g.stroke();
+        if (zNear <= L.f / L.T) continue;
+        // letters run left-to-right on screen: far->near on the right, near->far on the left
+        const k = fit(b), textW = g.measureText(b.t).width * k;
+        let z = (zFar + zNear) / 2 + s * textW / 2;
+        g.fillStyle = b.fg;
+        for (const ch of b.t) {
+          const w = g.measureText(ch).width, zA = z, zB = z - s * w * k;
+          z = zB;
+          if (ch === " " || zA < 1 || zB < 1) continue;
+          const tA = L.f / zA, tB = L.f / zB, v0 = vB * 0.47;
+          const xA = cx + s * L.u0 * tA, xB = cx + s * L.u0 * tB;
+          g.setTransform(dpr * (xB - xA) / w, -dpr * v0 * (tB - tA) / w, 0, dpr * k * (tA + tB) / 2,
+            dpr * xA, dpr * (hz - v0 * tA));
+          g.fillText(ch, 0, 0);
+        }
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+    }
+    // top rail all the way round, and a hard edge at the corners
+    g.strokeStyle = BG_INK; g.lineWidth = 2 * u; g.lineJoin = "miter";
+    BG_ring(g, L, L.u0, vB);
+  }
+
+  // Light effects drawn over the crowd: lamp glow, beams and roof-light halos.
+  function BG_paintFx(g, L) {
+    const cx = L.cx, hz = L.hz;
+    for (const rig of BG_rigs(L)) {
+      // beam fanning down toward the pitch
+      const beam = g.createLinearGradient(rig.x, rig.y, cx, hz);
+      beam.addColorStop(0, "rgba(255,238,190,0.13)");
+      beam.addColorStop(1, "rgba(255,238,190,0)");
+      g.fillStyle = beam;
+      g.beginPath();
+      g.moveTo(rig.x - 28 * L.rig, rig.y); g.lineTo(rig.x + 28 * L.rig, rig.y);
+      g.lineTo(cx + rig.dir * VW * 0.22 + VW * 0.16, hz + 6); g.lineTo(cx + rig.dir * VW * 0.22 - VW * 0.3, hz + 6);
+      g.closePath(); g.fill();
+      // bloom
+      const R = 150 * L.rig;
+      const glow = g.createRadialGradient(rig.x, rig.y, 0, rig.x, rig.y, R);
+      glow.addColorStop(0, "rgba(255,240,200,0.75)");
+      glow.addColorStop(0.18, "rgba(255,207,92,0.38)");
+      glow.addColorStop(0.55, "rgba(255,170,90,0.1)");
+      glow.addColorStop(1, "rgba(255,170,90,0)");
+      g.fillStyle = glow;
+      g.fillRect(rig.x - R, rig.y - R, R * 2, R * 2);
+      // horizontal lens streak
+      g.save();
+      g.translate(rig.x, rig.y); g.scale(1, 0.07);
+      const st = g.createRadialGradient(0, 0, 0, 0, 0, R * 1.5);
+      st.addColorStop(0, "rgba(255,246,220,0.4)"); st.addColorStop(1, "rgba(255,246,220,0)");
+      g.fillStyle = st;
+      g.fillRect(-R * 1.5, -R * 1.5, R * 3, R * 3);
+      g.restore();
+    }
+    // small lamps under the roof edge, each with a halo that spills onto the top rows
+    const lamp = (x, y, t) => {
+      const r = VH * 0.02 * t;
+      const h = g.createRadialGradient(x, y, 0, x, y, r);
+      h.addColorStop(0, "rgba(255,244,205,0.6)"); h.addColorStop(1, "rgba(255,244,205,0)");
+      g.fillStyle = h; g.fillRect(x - r, y - r, r * 2, r * 2);
+      g.fillStyle = "#fffbe8";
+      g.beginPath(); g.arc(x, y, VH * 0.0034 * t, 0, 6.2832); g.fill();
+    };
+    const v = L.vRf - L.edge * 0.9, gap = L.aisleU * 0.5;
+    for (let x = gap / 2; x < L.uRf - gap * 0.2; x += gap) { lamp(cx - x, hz - v, 1); lamp(cx + x, hz - v, 1); }
+    for (let z = L.f - L.aisleZ * 0.25; z > L.f / L.T; z -= L.aisleZ * 0.5) {
+      const t = L.f / z;
+      lamp(cx - L.uRf * t, hz - v * t, t); lamp(cx + L.uRf * t, hz - v * t, t);
+    }
+  }
+
+  function BG_makeLayer(w, h, dpr) {
+    const cv = document.createElement("canvas");
+    cv.width = w; cv.height = h;
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { cv: cv, g: g };
+  }
+
+  function BG_buildLayers() {
+    const L = BG_S.L, dpr = BG_dpr();
+    const w = Math.max(1, Math.round(VW * dpr)), h = Math.max(1, Math.ceil((L.hz + 4) * dpr));
+    const back = BG_makeLayer(w, h, dpr), mid = BG_makeLayer(w, h, dpr), front = BG_makeLayer(w, h, dpr);
+    BG_paintSky(back.g, L);
+    for (const rig of BG_rigs(L)) BG_paintRig(back.g, L, rig);
+    BG_paintRoof(back.g, L);
+    BG_paintStands(back.g, L);
+    BG_paintFascia(mid.g, L);
+    BG_paintBoards(front.g, L);
+    BG_paintFx(front.g, L);
+    BG_S.back = back.cv; BG_S.mid = mid.cv; BG_S.front = front.cv;
+    BG_S.layerW = w / dpr; BG_S.layerH = h / dpr;
+    // supporter sprites: one atlas at far-stand size, one for the bigger side-stand figures
+    const S = Math.max(6, Math.round(L.U * dpr));
+    BG_S.atlasS = BG_buildAtlas(S);
+    BG_S.atlasL = BG_buildAtlas(Math.min(Math.round(S * 2.2), 56));
+    BG_buildStrips();
+  }
+
+  // Rebuild whatever is stale: geometry + crowd on a resize, layers on resize/DPR/font load.
+  function BG_sync() {
+    const geoKey = VW + "x" + VH;
+    if (!BG_S.clubs || geoKey !== BG_S.geoKey) seedCrowd();
+    if (!BG_S.fontOk && BG_S.frame++ % 20 === 0 && typeof document !== "undefined" && document.fonts) {
+      BG_S.fontOk = document.fonts.check("600 12px Oswald");
+    }
+    const layerKey = geoKey + "@" + BG_dpr() + (BG_S.fontOk ? "f" : "");
+    if (layerKey !== BG_S.layerKey) { BG_S.layerKey = layerKey; BG_buildLayers(); }
+  }
+
+  /* ---------- per-frame entry point ---------- */
+
+  function drawBackground() {
+    BG_sync();
+    const w = BG_S.layerW, h = BG_S.layerH;
+    ctx.drawImage(BG_S.back, 0, 0, w, h);            // sky, rigs, roof, seats
+    BG_drawRows(0, BG_ROWS_UPPER);                   // upper tier
+    ctx.drawImage(BG_S.mid, 0, 0, w, h);             // roof shadow + tier fascia
+    BG_drawRows(BG_ROWS_UPPER, BG_S.rows.length);    // lower tier
+    BG_drawFlags();
+    ctx.drawImage(BG_S.front, 0, 0, w, h);           // boards, floodlight glow
+  }
   /*@@BG-END@@*/
 
   /*@@PITCH-START@@*/
@@ -1510,7 +2236,6 @@
     PITCH_paintGrass(g, c);
     PITCH_paintLight(g, c);
     PITCH_paintMarkings(g, c);
-    PITCH_paintBoards(g, c);
     PITCH_paintCorners(g, c);
     PITCH_paintFarGoal(g, c);
     PITCH_turf = L;
@@ -1526,8 +2251,8 @@
   function PITCH_buildFrame() {
     const L = PITCH_makeLayer(), g = L.g;
     const mx = VW * 0.07, my = VH * 0.11;          // nothing is drawn inside these margins
-    const postOut = mx * 0.2, postIn = mx * 0.95;  // post: outer and inner edge (left side)
-    const barTop = my * 0.3, barBot = my * 0.98;   // crossbar: top and bottom edge
+    const postOut = mx * 0.04, postIn = mx * 0.52; // post: outer and inner edge (left side); slim, peripheral
+    const barTop = my * 0.56, barBot = my * 0.98;  // crossbar: top and bottom edge, just below the HUD
 
     // 1. vignette: only the far corners of the view darken
     g.save();
