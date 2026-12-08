@@ -5,7 +5,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { KEEPER, PITCH } from './world.js';
+import { GOAL, KEEPER, PITCH } from './world.js';
 import { createBall } from './ball.js';
 import { createKeeper } from './keeper.js';
 import { createAudio } from './audio.js';
@@ -22,6 +22,8 @@ const ui = {
   setStreak(k) { [...$('streak').children].forEach((el, i) => el.classList.toggle('on', i < k)); },
   setStatus(text) { $('status').textContent = text; },
   fade(on) { $('fade').classList.toggle('on', on); },
+  /** Where your gloves are in the goal mouth, as fractions (0..1 across, 0..1 up). */
+  setRadar(fx, fy) { $('radar-dot').style.transform = 'translate(' + (fx * 132 - 6).toFixed(1) + 'px,' + ((1 - fy) * 44 - 6).toFixed(1) + 'px)'; },
   flash(text, kind, sub) {
     const el = $('flash'); el.className = ''; void el.offsetWidth;
     $('flash-main').textContent = text; $('flash-sub').textContent = sub || '';
@@ -54,7 +56,7 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x05070d);
-const camera = new THREE.PerspectiveCamera(66, 1, 0.05, 600);
+const camera = new THREE.PerspectiveCamera(72, 1, 0.05, 600);
 camera.position.set(0, KEEPER.eyeHeight, KEEPER.camZ);
 camera.lookAt(0, 1.05, PITCH.spotZ);
 
@@ -70,7 +72,7 @@ function resize() {
   renderer.setSize(w, h, false); composer.setSize(w, h);
   camera.aspect = w / h;
   // keep the sideways view generous on narrow windows
-  camera.fov = THREE.MathUtils.clamp(66 * Math.max(1, 1.6 / camera.aspect) ** 0.6, 66, 92);
+  camera.fov = THREE.MathUtils.clamp(72 * Math.max(1, 1.6 / camera.aspect) ** 0.6, 72, 95);
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize); resize();
@@ -149,6 +151,7 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05) * (Q.get('speed') ? +Q.get('speed') : 1);
   t += dt;
   game.update(dt);
+  ui.setRadar((keeper.centre.x + GOAL.halfWidth) / (GOAL.halfWidth * 2), keeper.centre.y / GOAL.height);
   taker.update(dt);
   gloves.update(dt);
   stadium.update(dt, t);

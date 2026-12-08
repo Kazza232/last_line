@@ -28,9 +28,9 @@ export const PITCH = {
 export const BALL = { radius: 0.11, mass: 0.43 };
 
 export const KEEPER = {
-  eyeHeight: 1.55,     // camera height
-  camZ: 0.15,          // camera sits this far behind the goal line
-  gloveZ: -0.5,        // the plane the gloves move on: arm's length in front of the eyes
+  eyeHeight: 1.6,      // camera height
+  camZ: 1.25,          // camera sits this far behind the goal line, inside the goal, so the frame is in view
+  gloveZ: -0.5,        // the plane the gloves move on, just in front of the goal line
   reach: { minX: -3.9, maxX: 3.9, minY: 0.12, maxY: 2.75 },
 };
 

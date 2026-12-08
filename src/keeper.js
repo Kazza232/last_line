@@ -6,6 +6,7 @@ import { KEEPER } from './world.js';
 const READY_Y = 1.25;            // glove height when the pointer is at the middle of the screen
 const MAX_SPEED = 9.5;           // m/s: how fast a keeper's hands can travel
 const SMOOTH = 0.075;            // seconds: lower is snappier
+const GLOVE_SCALE = 1.2;         // slightly larger than life so the hands read clearly from behind
 
 /* Critically damped follow with a speed limit (per axis state kept by the caller). */
 function smoothDamp(cur, target, velRef, key, smoothTime, maxSpeed, dt) {
@@ -33,6 +34,7 @@ export function createKeeper(camera, gloves, dom) {
   const qTiltL = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.24, 0.17, 0, 'YXZ'));
   const qTiltR = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.24, -0.17, 0, 'YXZ'));
   const keys = new Set();
+  if (gloves) { gloves.left.scale.setScalar(GLOVE_SCALE); gloves.right.scale.setScalar(GLOVE_SCALE); }
   let enabled = false, closing = 0, shake = 0, time = 0, auto = null, roll = 0;
   const hand = { left: new THREE.Vector3(), right: new THREE.Vector3() };
 
@@ -66,19 +68,19 @@ export function createKeeper(camera, gloves, dom) {
     centre.x = smoothDamp(centre.x, target.x, vel, 'x', SMOOTH, MAX_SPEED, dt);
     centre.y = smoothDamp(centre.y, target.y, vel, 'y', SMOOTH, MAX_SPEED, dt);
 
-    // your body goes with your hands, because arms are only so long: the eyes trail the gloves
-    // by up to a forearm's length, drop when you go low and wide, and the head rolls into the dive
+    // your body goes with your hands: the view slides most of the way across with the gloves,
+    // drops when you go low and wide, and rolls into the dive
     const wide = Math.abs(centre.x) / R.maxX, low = 1 - THREE.MathUtils.clamp(centre.y / 1.4, 0, 1);
-    const wantX = centre.x - THREE.MathUtils.clamp(centre.x * 0.3, -0.2, 0.2);
-    const wantY = KEEPER.eyeHeight + (centre.y - READY_Y) * 0.62 - wide * (0.10 + 0.35 * low);
+    const wantX = centre.x * 0.72;
+    const wantY = KEEPER.eyeHeight + (centre.y - READY_Y) * 0.42 - wide * (0.10 + 0.30 * low);
     camPos.x = smoothDamp(camPos.x, wantX, camVel, 'x', 0.11, 9, dt);
     camPos.y = smoothDamp(camPos.y, Math.max(0.42, wantY), camVel, 'y', 0.11, 7, dt);
-    roll += ((-centre.x / R.maxX) * 0.26 - roll) * (1 - Math.exp(-dt / 0.14));
+    roll += ((-centre.x / R.maxX) * 0.17 - roll) * (1 - Math.exp(-dt / 0.14));
 
     shake *= Math.exp(-dt / 0.12);
     const breathe = Math.sin(time * 1.7) * 0.006;
     camera.position.set(camPos.x + (Math.random() - 0.5) * shake, camPos.y + breathe + (Math.random() - 0.5) * shake, camPos.z);
-    look.set(camPos.x * 0.82, 1.0 + (camPos.y - KEEPER.eyeHeight) * 0.5, -11);
+    look.set(camPos.x * 0.8, 2.2 + (camPos.y - KEEPER.eyeHeight) * 0.5, -11);   // tilted up a touch so the crossbar stays in view
     camera.up.set(0, 1, 0);
     camera.lookAt(look);
     camera.rotateZ(roll);
@@ -86,7 +88,7 @@ export function createKeeper(camera, gloves, dom) {
     // hands: side by side, closing together as the ball arrives
     const want = ballInfo && ballInfo.arriving ? 1 : 0;
     closing += (want - closing) * (1 - Math.exp(-dt / 0.09));
-    const gap = THREE.MathUtils.lerp(0.19, 0.105, closing);
+    const gap = THREE.MathUtils.lerp(0.22, 0.125, closing);
     // fingers point away from the chest: up for high balls, out for wide ones, down for low ones
     const chestX = camPos.x, chestY = camPos.y - 0.5;
     const ang = Math.atan2(-(centre.x - chestX), Math.max(-0.6, centre.y - chestY) + 0.35);
@@ -101,9 +103,10 @@ export function createKeeper(camera, gloves, dom) {
       gloves.right.quaternion.setFromAxisAngle(zAxis, ang - 0.17 * (1 - closing)).multiply(qTiltR);
       const speed = Math.hypot(vel.x, vel.y);
       gloves.setSpread(THREE.MathUtils.clamp(0.25 + speed / 6 + closing * 0.5, 0, 1));
-      // shoulders sit below and beside the eyes, tilted with the head
-      shoulderL.set(-0.24, -0.25, 0.05).applyAxisAngle(zAxis, roll).add(camera.position);
-      shoulderR.set(0.24, -0.25, 0.05).applyAxisAngle(zAxis, roll).add(camera.position);
+      // the arms rise from below the hands rather than slanting across the view
+      const lead = (centre.x - camPos.x) * 0.7, drop = -0.8 + Math.min(0, centre.y - camPos.y) * 0.5;
+      shoulderL.set(-0.26 + lead, drop, -0.6).applyAxisAngle(zAxis, roll).add(camera.position);
+      shoulderR.set(0.26 + lead, drop, -0.6).applyAxisAngle(zAxis, roll).add(camera.position);
       gloves.setShoulders(shoulderL, shoulderR);
     }
   }

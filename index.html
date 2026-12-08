@@ -65,6 +65,11 @@
   #flash.go{animation:flash 2.2s ease-out forwards}
   @keyframes flash{0%{opacity:0;transform:scale(.8)}10%{opacity:1;transform:scale(1.04)}18%{transform:scale(1)}78%{opacity:1}100%{opacity:0}}
   @media (prefers-reduced-motion:reduce){#flash.go{animation:none;opacity:1}}
+  /* where your gloves are in the goal: a small goal frame with a dot */
+  #radar{position:absolute;left:50%;bottom:54px;width:132px;height:44px;margin-left:-66px;border:2px solid rgba(255,255,255,.75);border-bottom:0;border-radius:3px 3px 0 0;
+    background:rgba(9,13,24,.35);box-shadow:0 0 0 1px rgba(0,0,0,.35)}
+  #radar::after{content:"";position:absolute;left:-14px;right:-14px;bottom:-2px;height:2px;background:rgba(255,255,255,.45)}
+  #radar-dot{position:absolute;left:0;top:0;width:12px;height:12px;border-radius:50%;background:var(--gold);box-shadow:0 0 8px rgba(255,211,92,.9)}
   #fade{position:fixed;inset:0;background:#05070d;opacity:0;pointer-events:none;transition:opacity .3s}
   #fade.on{opacity:1}
   .bar{width:220px;height:3px;background:rgba(255,255,255,.12);border-radius:2px;overflow:hidden}
@@ -83,6 +88,7 @@
     <div class="meta"><span id="shot">Penalty 1 of 10</span><div id="streak" title="Keep out three in a row to score"><i></i><i></i><i></i></div></div>
   </div>
   <div id="flash"><div id="flash-main"></div><div id="flash-sub"></div></div>
+  <div id="radar" title="Your gloves in the goal"><div id="radar-dot"></div></div>
   <div id="status"></div>
 </div>
 
