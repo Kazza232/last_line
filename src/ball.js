@@ -105,19 +105,33 @@ export function createBall() {
 
   /* Work out the launch velocity that carries the ball from where it is to `target`
      (a point on the goal plane) in about `time` seconds, including drag and spin. */
-  function solveLaunch(target, time, spinVec) {
+  function solveLaunch(target, time, spinVec, opts) {
     const p0 = pos.clone(), v0 = target.clone().sub(p0).divideScalar(time);
     v0.y += 0.5 * GRAVITY * time;
+    // opts.bounceZ: a skidding shot. Its height is set by where it first lands (this z, short of the goal),
+    // not by target.y; it still crosses the line at target.x on time, at whatever height the bounce gives it.
+    // (Meant for bounces within about 3 m of the line.)
+    const skid = opts && opts.bounceZ !== undefined;
     const p = new THREE.Vector3(), v = new THREE.Vector3(), a = new THREE.Vector3(), s = spin.clone();
     spin.copy(spinVec);
-    for (let iter = 0; iter < 8; iter++) {
+    for (let iter = 0; iter < (skid ? 12 : 8); iter++) {
+      if (skid) {                                          // the lift that drops it on the chosen patch of turf
+        let lo = 0, hi = 0.75 * GRAVITY * time;
+        for (let k = 0; k < 14; k++) {
+          v0.y = (lo + hi) / 2; p.copy(p0); v.copy(v0);
+          let t = 0;
+          while (p.z < opts.bounceZ && t < 3 && !(p.y < BALL.radius && v.y < 0)) { accel(p, v, a); v.addScaledVector(a, STEP); p.addScaledVector(v, STEP); t += STEP; }
+          if (p.z < opts.bounceZ) lo = v0.y; else hi = v0.y;
+        }
+      }
       p.copy(p0); v.copy(v0);
       let t = 0;
       while (p.z < target.z && t < 3) {
         accel(p, v, a); v.addScaledVector(a, STEP); p.addScaledVector(v, STEP); t += STEP;
         if (p.y < BALL.radius && v.y < 0) { p.y = BALL.radius; v.y *= -0.55; v.x *= 0.86; v.z *= 0.86; }
       }
-      v0.x += (target.x - p.x) / time; v0.y += (target.y - p.y) / time;
+      v0.x += (target.x - p.x) / time;
+      if (!skid) v0.y += (target.y - p.y) / time;
       v0.z *= t / time;                                    // arrive on time
     }
     spin.copy(s);

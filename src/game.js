@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { BALL, GOAL, KEEPER } from './world.js';
 import { DIFFICULTY, planShot } from './shots.js';
+import { takerFor, noteOutcome } from './shots.js';
 
 export { DIFFICULTY };
 
@@ -28,6 +29,7 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
     shot++;
     held = false; touched = false; hitPost = false; plan = null; predicted = null; guide.visible = false;
     ball.placeOnSpot();
+    if (taker.setTaker) taker.setTaker(takerFor({ shot, total: SHOTS_PER_MATCH }));   // who is up: his look, foot and mark
     taker.reset();
     keeper.setEnabled(true);
     ui.setShot(shot, SHOTS_PER_MATCH); ui.setStreak(streak); ui.setScore(score.you, score.them);
@@ -44,6 +46,7 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
   function decide(outcome) {
     // outcome: 'goal' | 'save' | 'catch' | 'post' | 'wide'
     state = 'aftermath'; timer = outcome === 'goal' ? 3.6 : 3.2;
+    noteOutcome(outcome);                                                 // the taker remembers how his penalty went
     guide.visible = false;
     const keptOut = outcome !== 'goal';
     if (keptOut) {
@@ -124,7 +127,7 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
       taker.startRunUp({ duration: plan.runUp, aimX: plan.target.x / GOAL.halfWidth, aimY: plan.target.y / GOAL.height, power: 0.6 / plan.time, foot: 'right', ...(plan.runUpOptions || {}) });
       state = 'runup'; timer = plan.runUp;
     } else if (state === 'runup' && timer <= 0) {
-      ball.launch(ball.solveLaunch(plan.target, plan.time, plan.spin), plan.spin);
+      ball.launch(ball.solveLaunch(plan.target, plan.time, plan.spin, plan.launch), plan.spin);
       audio.kick(0.6 / plan.time);
       predicted = ball.predict(KEEPER.gloveZ);
       if (diff.guide) { guide.position.copy(predicted.point).setZ(KEEPER.gloveZ); guide.visible = true; }
@@ -153,6 +156,6 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
 
   return {
     start, update,
-    get state() { return state; }, get score() { return score; }, get shot() { return shot; }, get predicted() { return predicted; },
+    get state() { return state; }, get score() { return score; }, get shot() { return shot; }, get predicted() { return predicted; }, get plan() { return plan; },
   };
 }
