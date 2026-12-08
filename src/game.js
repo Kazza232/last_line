@@ -64,7 +64,7 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
 
   function decide(outcome) {
     // outcome: 'goal' | 'save' | 'catch' | 'post' | 'wide'
-    state = 'aftermath'; timer = outcome === 'goal' ? 3.0 : 2.6;
+    state = 'aftermath'; timer = outcome === 'goal' ? 3.6 : 3.2;
     guide.visible = false;
     const keptOut = outcome !== 'goal';
     if (keptOut) {
@@ -164,7 +164,9 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
       if (shot >= SHOTS_PER_MATCH) {
         state = 'done'; keeper.setEnabled(false); held = false; ball.placeOnSpot(); taker.reset();
         ui.showResult({ you: score.you, them: score.them, saves: stats.saves, bestStreak: stats.bestStreak, shots: SHOTS_PER_MATCH, difficulty: diff.label });
-      } else nextShot();
+      } else { state = 'cut'; timer = 0.35; ui.fade(true); }        // cut away, like TV, while everyone resets
+    } else if (state === 'cut' && timer <= 0) {
+      nextShot(); ui.fade(false);
     }
 
     keeper.update(dt, { arriving: state === 'flight' && ball.pos.z > -5 && !touched });

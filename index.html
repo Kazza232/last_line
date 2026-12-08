@@ -65,6 +65,8 @@
   #flash.go{animation:flash 2.2s ease-out forwards}
   @keyframes flash{0%{opacity:0;transform:scale(.8)}10%{opacity:1;transform:scale(1.04)}18%{transform:scale(1)}78%{opacity:1}100%{opacity:0}}
   @media (prefers-reduced-motion:reduce){#flash.go{animation:none;opacity:1}}
+  #fade{position:fixed;inset:0;background:#05070d;opacity:0;pointer-events:none;transition:opacity .3s}
+  #fade.on{opacity:1}
   .bar{width:220px;height:3px;background:rgba(255,255,255,.12);border-radius:2px;overflow:hidden}
   .bar i{display:block;height:100%;width:40%;background:var(--gold);animation:load 1.1s ease-in-out infinite alternate}
   @keyframes load{from{margin-left:0}to{margin-left:60%}}
@@ -73,6 +75,7 @@
 <body>
 <canvas id="view"></canvas>
 
+<div id="fade"></div>
 <div id="hud">
   <div class="bug">
     <div class="team"><i style="background:var(--home)"></i>You</div><div class="num" id="score-you">0</div>

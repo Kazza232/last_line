@@ -94,6 +94,8 @@ export async function createTaker(ctx) {
     L.c1 = L.loOff.clone().normalize(); L.c2 = L.ftOff.clone().normalize();
   }
 
+  const ARM1 = bone.LeftForeArm.position.length() * SCALE, ARM2 = bone.LeftHand.position.length() * SCALE;
+
   // ------------------------------------------------------------------ look
   const meshes = [];
   model.traverse(o => { if (o.isSkinnedMesh) meshes.push(o); });
@@ -148,10 +150,11 @@ export async function createTaker(ctx) {
       return [spineB[3], spineB[3], 1];
     };
     const shirt = [
-      [0.945, 0.208, 0.146, 0.158], [1.0, 0.203, 0.143, 0.154], [1.06, 0.190, 0.134, 0.142], [1.14, 0.181, 0.128, 0.130],
-      [1.22, 0.186, 0.132, 0.127], [1.30, 0.198, 0.140, 0.129], [1.37, 0.205, 0.126, 0.130], [1.425, 0.198, 0.090, 0.124],
+      [0.945, 0.204, 0.152, 0.158], [1.0, 0.198, 0.152, 0.154], [1.06, 0.184, 0.148, 0.144], [1.14, 0.176, 0.142, 0.133],
+      [1.22, 0.186, 0.152, 0.131], [1.30, 0.208, 0.160, 0.139], [1.38, 0.226, 0.158, 0.147], [1.435, 0.228, 0.130, 0.147],
+      [1.47, 0.205, 0.092, 0.134], [1.492, 0.150, 0.068, 0.110], [1.506, 0.086, 0.056, 0.086],
     ].map(([y, rx, rf, rb]) => { const w = sw2(y); return { y, cx: 0, cz: -0.004, rx, rf, rb, b0: w[0], b1: w[1], w0: w[2] }; });
-    tube(shirt, 28, 1, 2.6);
+    tube(shirt, 32, 1, 2.2);
     // shorts legs
     for (const s of [1, -1]) {
       const hb = bi('Hips'), ub = bi(s > 0 ? 'LeftUpLeg' : 'RightUpLeg');
@@ -219,7 +222,7 @@ export async function createTaker(ctx) {
                   float brow = smoothstep(0.006, 0.002, abs(p.y - 1.682 + 0.08 * (ax - 0.03))) * smoothstep(0.062, 0.05, ax) * smoothstep(0.008, 0.016, ax);
                   float mouth = smoothstep(0.004, 0.001, abs(p.y - 1.598)) * smoothstep(0.028, 0.02, ax);
                   float nose = smoothstep(0.012, 0.004, ax) * smoothstep(1.615, 1.63, p.y) * smoothstep(1.66, 1.64, p.y);
-                  c = mix(c, uSkin * 0.22, max(max(eye * 0.85, brow * 0.8), mouth * 0.55));
+                  c = mix(c, uSkin * 0.25, max(max(eye * 0.8, brow * 0.7), mouth * 0.45));
                   c = mix(c, uSkin * 0.75, nose * 0.5);
                   c = mix(c, uSkin * 0.72, smoothstep(1.625, 1.575, p.y) * smoothstep(0.03, 0.07, ax) * 0.5);  // stubble / jaw shade
                 }
@@ -230,7 +233,7 @@ export async function createTaker(ctx) {
               if (p.y < 0.672 && garb > 1.5) c = mix(c, uTrim, 0.9); }
             if (shirt) { c = uShirt; kitRough = 0.86;
               if (ax > 0.295) c = uTrim;                                                   // sleeve cuffs
-              if (p.y > 1.455 && ax < 0.13) c = uTrim;                                      // collar
+              if (p.y > (garb > 0.5 ? 1.487 : 1.47) && ax < 0.125) c = uTrim;                // collar
               if (ax < 0.2) {
                 vec2 uvF = vec2((p.x + 0.07) / 0.14, (p.y - 1.17) / 0.18);                 // number, chest
                 vec2 uvB = vec2((0.11 - p.x) / 0.22, (p.y - 1.13) / 0.28);                 // number, back
@@ -287,24 +290,29 @@ export async function createTaker(ctx) {
   let hand = 1;                 // +1 right-footed, -1 left-footed
   let plan = null, time = 0, clock = 0, state = 'ready';
   let strikeT = Infinity, reactAt = -1, pendingReact = null;
-  let fadeT = 1e9, fadeDur = 0.3;
+  let fadeT = 1e9, fadeDur = 0.3, fadeInit = false;
   const fadeBones = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'LeftShoulder', 'LeftArm', 'LeftForeArm', 'LeftHand', 'RightShoulder', 'RightArm', 'RightForeArm', 'RightHand'].map(n => bone[n]);
   const fadeQ = fadeBones.map(() => new Q4()), fadeHips = new V3();
+  const touched = fadeBones.concat(['Left', 'Right'].flatMap(n => ['UpLeg', 'Leg', 'Foot', 'ToeBase'].map(k => bone[n + k])));
+  const mocapQ = touched.map(() => new Q4()), mocapHips = new V3();
+  let mocapValid = false;
   const footState = { L: mkFoot(), R: mkFoot() };
-  function mkFoot() { return { toe: new V3(), ank: new V3(), q: new Q4(), has: false, fadeT: 1e9, fAnk: new V3(), fQ: new Q4() }; }
+  function mkFoot() { return { toe: new V3(), ank: new V3(), q: new Q4(), has: false, fadeT: 1e9, needOff: false, offP: new V3(), offQ: new Q4() }; }
 
   // pose channels a plan's layer fills every frame
   const P = {
     wHips: 0, hipsY: 1, hipsPitch: 0, hipsYaw: 0, hipsRoll: 0,
     wSpine: 0, spPitch: 0, spYaw: 0, spRoll: 0,
     addHipsX: 0, addHipsY: 0, addHipsZ: 0, addSpPitch: 0, addSpRoll: 0, addSpYaw: 0,
-    arm: { L: { w: 0, dir: new V3(), bend: 0, twist: 0, hand: 0 }, R: { w: 0, dir: new V3(), bend: 0, twist: 0, hand: 0 } },
+    // arms: either a direction + elbow bend, or (ik = true) a wrist position relative to the shoulder with an elbow pole,
+    // both in the chest frame
+    arm: { L: { w: 0, ik: false, dir: new V3(), bend: 0, hv: new V3(), pole: new V3() }, R: { w: 0, ik: false, dir: new V3(), bend: 0, hv: new V3(), pole: new V3() } },
     kick: { w: 0, side: 'R', pos: new V3(), pitch: 0, yaw: 0, toe: 0, pole: new V3() },
     head: { w: 0, target: new V3() },
   };
   function clearPose() {
     P.wHips = P.wSpine = 0; P.addHipsX = P.addHipsY = P.addHipsZ = P.addSpPitch = P.addSpRoll = P.addSpYaw = 0;
-    P.arm.L.w = P.arm.R.w = 0; P.arm.L.twist = P.arm.R.twist = 0; P.arm.L.hand = P.arm.R.hand = 0; P.kick.w = 0; P.head.w = 0;
+    P.arm.L.w = P.arm.R.w = 0; P.arm.L.ik = P.arm.R.ik = false; P.kick.w = 0; P.head.w = 0;
   }
 
   // temporaries
@@ -492,8 +500,8 @@ export async function createTaker(ctx) {
       [T - 0.20, 2, 14, 2],
       [T - 0.12, -7, 30, 5],
       [T - 0.05, lean * 0.5 - 2, 22, 9],
-      [T, lean, 8, 11],
-      [T + 0.06, lean + 8, -10, 9],
+      [T, lean, 8, 8],
+      [T + 0.06, lean + 8, -10, 7],
       [T + 0.14, 24, -26, 5],
       [T + 0.24, 22, -20, 2],
       [T + 0.36, 12, -8, 0],
@@ -567,24 +575,204 @@ export async function createTaker(ctx) {
     const out = {}; out[sideS()] = conv(SS); out[sideK()] = conv(KK); return out;
   }
 
+  // Free locomotion (the reactions): a speed profile and a turn-rate profile are integrated into a path, the gait
+  // phase follows the distance covered, and the footfalls are read off the path. Starts from wherever he is now.
+  function locoPlan(spec) {
+    const old = plan, t0 = time, DT = 1 / 60, N = Math.ceil(spec.dur / DT);
+    const stepLen = v => 0.33 + 0.247 * v;
+    const xs = [group.position.x], zs = [group.position.z], ys = [old.yaw(t0)], vs = [], nat = [0];
+    for (let i = 0; i < N; i++) {
+      const t = (i + 0.5) * DT, v = Math.max(0, spec.v(t)), yw = ys[i] + spec.turn(t) * DT * 0.5;
+      xs.push(xs[i] + Math.sin(yw) * v * DT); zs.push(zs[i] + Math.cos(yw) * v * DT); ys.push(ys[i] + spec.turn(t) * DT);
+      vs.push(v); nat.push(nat[i] + v / (2 * stepLen(v)) * DT);
+    }
+    vs.push(0);
+    // stretch each moving spell so it ends exactly on a footfall (feet together when he stops)
+    const psis = [old.psi(t0)];
+    let i = 0;
+    const stops = [];
+    while (i < N) {
+      if (vs[i] <= 0.03) { psis.push(psis[i]); i++; continue; }
+      let j = i; while (j < N && vs[j] > 0.03) j++;
+      const a = psis[i], gain = nat[j] - nat[i];
+      let K = Math.round((a + gain) * 2) / 2; if (K - a < 0.4) K += 0.5;
+      for (let k = i + 1; k <= j; k++) psis.push(a + (nat[k] - nat[i]) / gain * (K - a));
+      stops.push({ i: j, K });
+      i = j;
+    }
+    const tab = arr => t => { const u = clamp(t / DT, 0, N), k = Math.min(N - 1, Math.floor(u)); return lerp(arr[k], arr[k + 1], u - k); };
+    const rx = tab(xs), rz = tab(zs), yaw = tab(ys), psi = tab(psis), spd = tab(vs);
+    const wRun = t => smooth(1.7, 3.1, spd(t)), wIdle = t => 1 - smooth(0.05, 0.6, spd(t));
+    const firstIdx = k => { let lo = 0, hi = N; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (psis[m] < k) lo = m; else hi = m; } return hi; };
+    // footfalls
+    const lists = { L: [], R: [] }, S = sideS(), Kd = sideK();
+    for (const s of ['L', 'R']) {                      // carry over what each foot is doing right now
+      const ol = old.steps[s]; let c = ol.length - 1; while (c > 0 && ol[c].t > t0) c--;
+      const cur = ol[c];
+      lists[s].push({ t: -1e9, x: cur.x, z: cur.z, yaw: cur.yaw, off: t0 > cur.off ? cur.off - t0 : 0, init: true });
+    }
+    const eps = 1e-6;
+    for (let k = Math.floor(psis[0] * 2 + eps) / 2 + 0.5; k <= psis[N] + eps; k += 0.5) {
+      const isS = Math.abs(k - Math.round(k)) < 0.25, s = isS ? S : Kd;
+      const stop = stops.find(st => Math.abs(st.K - k) < 0.01), preStop = stops.find(st => Math.abs(st.K - 0.5 - k) < 0.01);
+      let idx = firstIdx(k - (stop ? 0.04 : 0) - eps), p, yw;
+      const st = stop || preStop;
+      if (st) {
+        const e = standToes(xs[st.i], zs[st.i], ys[st.i]); p = e[s]; yw = ys[st.i];
+        while (idx < st.i && Math.hypot(xs[idx] - p[0], zs[idx] - p[1]) > 0.42) idx++;     // do not reach for it from too far back
+      }
+      const tc = idx * DT;
+      if (st) { /* placed above */ }
+      else {
+        const v = vs[Math.min(idx, N - 1)]; yw = ys[idx];
+        const f = fwd(yw), l = lft(yw), lead = clamp(0.16 + 0.07 * v, 0.16, 0.36), lat = (s === 'L' ? 1 : -1) * lerp(0.085, 0.03, wRun(tc));
+        p = [xs[idx] + f[0] * lead + l[0] * lat, zs[idx] + f[1] * lead + l[1] * lat];
+      }
+      lists[s].push({ t: tc, x: p[0], z: p[1], yaw: yw, off: 0, k });
+    }
+    for (const s of ['L', 'R']) lists[s].forEach((st, n) => {
+      const nx = lists[s][n + 1];
+      if (st.init) { if (st.off === 0) st.off = nx ? Math.max(0.03, nx.t - clamp(0.8 * (nx.t), 0.22, 0.42)) : 1e9; return; }
+      const kOff = st.k + lerp(GAIT.walk.stance, GAIT.run.stance, wRun(st.t)) + 0.01;
+      st.off = psis[N] > kOff ? firstIdx(kOff) * DT : 1e9;
+      if (nx) st.off = Math.min(st.off, nx.t - 0.14);
+    });
+    return { kind: 'react', rx, rz, yaw, psi, wRun, wIdle, steps: lists, layer: spec.layer, dur: spec.dur, spd };
+  }
+  // arm keys for the reactions: [t, hx, hy, hz, px, py, pz] = wrist relative to the shoulder and elbow pole, x outward
+  function armKeys(keys) {
+    const f = keyed(keys), o = [0, 0, 0, 0, 0, 0];
+    return (t, A, w) => { f(t, o); const sx = A === P.arm.L ? 1 : -1; A.w = w; A.ik = true; A.hv.set(sx * o[0], o[1], o[2]); A.pole.set(sx * o[3], o[4], o[5]); };
+  }
+  const HANG = [0.07, -0.52, 0.04, 0.6, 0, -1];
+
+  function goalPlan() {
+    const side = hand;                                   // wheels away toward his standing-foot side
+    const v0 = currentSpeed();
+    const v = curve([0, 0.35, 0.9, 1.6, 2.9, 3.9, 4.7, 5.1], [v0, Math.max(1.2, v0 * 0.8), 2.5, 3.5, 3.4, 1.9, 0.5, 0]);
+    const turnK = curve([0, 0.45, 0.85, 2.05, 2.5, 6], [0, 0, 1.3, 1.3, 0, 0]);
+    const aK = armKeys([    // kicking-side arm: up, then the pump, then out wide, up again at the end
+      [0, ...HANG], [0.32, 0.20, 0.46, 0.10, 0.8, 0, -0.6], [0.6, 0.16, 0.50, 0.04, 0.8, 0, -0.6],
+      [0.85, 0.10, 0.10, 0.30, 0.9, -0.4, -0.2], [1.05, 0.14, 0.52, 0.10, 0.8, 0, -0.6], [1.3, 0.10, 0.14, 0.30, 0.9, -0.4, -0.2],
+      [1.5, 0.16, 0.52, 0.08, 0.8, 0, -0.6], [2.1, 0.50, 0.16, -0.04, 0, -1, -0.4], [3.6, 0.50, 0.20, -0.06, 0, -1, -0.4],
+      [4.5, 0.26, 0.48, 0.02, 0.8, 0, -0.6], [5.8, 0.24, 0.48, 0.04, 0.8, 0, -0.6], [6.8, ...HANG],
+    ]);
+    const aS = armKeys([    // other arm: up, then out wide like a wing
+      [0, ...HANG], [0.36, 0.22, 0.46, 0.08, 0.8, 0, -0.6], [0.7, 0.20, 0.48, 0.04, 0.8, 0, -0.6],
+      [1.2, 0.44, 0.22, 0.10, 0, -1, -0.3], [2.1, 0.52, 0.10, -0.02, 0, -1, -0.4], [3.6, 0.52, 0.14, -0.04, 0, -1, -0.4],
+      [4.5, 0.26, 0.48, 0.02, 0.8, 0, -0.6], [5.8, 0.24, 0.48, 0.04, 0.8, 0, -0.6], [6.8, ...HANG],
+    ]);
+    const hop = curve([0, 0.2, 0.42, 0.62, 0.8], [0, -0.03, 0.05, -0.02, 0]);
+    const p = locoPlan({
+      dur: 7.2, v, turn: t => side * turnK(t),
+      layer(t) {
+        const w = smooth(0, 0.22, t) * (1 - smooth(6.3, 7.0, t));
+        aK(t, P.arm[sideK()], w); aS(t, P.arm[sideS()], w);
+        P.addHipsY = hop(t);
+        P.addSpPitch = -9 * smooth(0, 0.4, t) * (1 - smooth(0.9, 1.6, t)) - 7 * smooth(4.2, 4.8, t) * (1 - smooth(6.0, 6.8, t));
+        P.addSpRoll = side * 5 * smooth(1.0, 1.4, t) * (1 - smooth(2.2, 2.6, t));          // banks into the turn
+        const yw = p.yaw(t), f = fwd(yw), l = lft(yw), up = smooth(4.0, 4.8, t);
+        P.head.w = 0.8; P.head.target.set(group.position.x + f[0] * 8 + l[0] * side * 2, lerp(2.0, 6, up), group.position.z + f[1] * 8 + l[1] * side * 2);
+      },
+    });
+    return p;
+  }
+
+  function savedPlan() {
+    const v0 = currentSpeed();
+    const v = curve([0, 0.35, 0.85, 1.0, 2.7, 3.2, 4.6, 5.3, 5.6], [v0, v0 * 0.55, 0.12, 0, 0, 0.75, 0.95, 0.3, 0]);
+    const turnK = curve([0, 2.7, 3.1, 4.5, 5.1, 6], [0, 0, 1.5, 1.5, 0, 0]);
+    const turnSide = -hand;
+    const hands = armKeys([   // both hands to the head, hold, then let them fall
+      [0, ...HANG], [0.3, 0.10, 0.03, 0.24, 0.8, -0.7, -0.2], [0.6, -0.055, 0.285, 0.075, 1, 0.25, 0.25], [2.0, -0.055, 0.285, 0.07, 1, 0.3, 0.2],
+      [2.4, 0.07, -0.10, 0.22, 0.5, -1, -0.3], [2.9, ...HANG], [4.9, 0.08, -0.5, 0.02, 0.6, 0, -1],
+      [5.7, 0.085, -0.33, -0.04, 1, 0, -0.75], [8, 0.085, -0.33, -0.04, 1, 0, -0.75],      // ends hands on hips
+    ]);
+    const slump = curve([0, 0.5, 1.4, 2.2, 3.0, 6], [0, -8, -6, 12, 17, 14]);
+    const p = locoPlan({
+      dur: 7.0, v, turn: t => turnSide * turnK(t),
+      layer(t) {
+        const w = smooth(0, 0.2, t);
+        hands(t + 0.03, P.arm.L, w); hands(t, P.arm.R, w);
+        P.addSpPitch = slump(t); P.addHipsY = -0.02 * smooth(2.0, 3.0, t);
+        const yw = p.yaw(t), f = fwd(yw);
+        // eyes: at the keeper, up at the sky in disbelief, then down at the turf
+        const a = smooth(0.4, 0.9, t), b = smooth(1.9, 2.6, t);
+        P.head.w = 0.9;
+        P.head.target.set(lerp(0, group.position.x + f[0] * 3, a), lerp(lerp(1.2, 7.5, a), -0.6, b), lerp(0, group.position.z + f[1] * 3, a));
+        const b2 = Math.sin(t * 2.2); P.addSpRoll = 1.2 * b2 * (1 - smooth(2.2, 3, t));
+      },
+    });
+    return p;
+  }
+  function currentSpeed() {
+    const e = 0.02; return Math.hypot(plan.rx(time) - plan.rx(time - e), plan.rz(time) - plan.rz(time - e)) / e;
+  }
+
+  // A planted foot must let go before the leg runs out of length (otherwise the IK would drag it).
+  function limitReach(p) {
+    for (const s of ['L', 'R']) for (const st of p.steps[s]) {
+      const a = Math.max(st.t, 0), b = Math.min(st.off, a + 4);
+      for (let t = a; t < b; t += 1 / 60) {
+        const yw = p.yaw(t), behind = (p.rx(t) - st.x) * Math.sin(yw) + (p.rz(t) - st.z) * Math.cos(yw);
+        if (behind > 0.5) { st.off = t; break; }
+      }
+    }
+    return p;
+  }
+
   // ------------------------------------------------------------------ posing
-  function setPlan(p, fade) {
-    plan = p; time = 0;
-    if (fade > 0) {
+  // Switch plans. With a fade, the old plan is posed one last time at this very instant, the new one is posed at its
+  // t = 0, and the difference (upper body and airborne feet) is carried as an offset that decays over `fade` seconds.
+  function setPlan(build, fade) {
+    const blend = fade > 0 && plan;
+    if (blend) {
+      pose(time);
       fadeBones.forEach((b, i) => fadeQ[i].copy(b.quaternion)); fadeHips.copy(bone.Hips.position);
-      fadeT = 0; fadeDur = fade;
-      for (const s of ['L', 'R']) { const F = footState[s]; F.fadeT = 0; F.fAnk.copy(F.ank); F.fQ.copy(F.q); }
-    } else { fadeT = 1e9; footState.L.fadeT = footState.R.fadeT = 1e9; }
+    }
+    plan = limitReach(build()); time = 0;
+    if (blend) {
+      fadeT = 0; fadeDur = fade; fadeInit = true;
+      for (const s of ['L', 'R']) { const F = footState[s]; F.fadeT = 0; F.needOff = F.has; }
+    } else { fadeT = 1e9; fadeInit = false; footState.L.fadeT = footState.R.fadeT = 1e9; footState.L.needOff = footState.R.needOff = false; }
+    pose(0);
   }
 
   function setArm(s, A) {
     const L = leg[s], rest = v1.set(L.sx, 0, 0);
-    q1.setFromUnitVectors(rest, A.dir);
-    if (A.twist) q1.multiply(q2.setFromAxisAngle(X, A.twist * D2R * L.sx));
     L.sh.quaternion.slerp(q2.identity(), A.w * 0.7);
-    L.arm.quaternion.slerp(q1, A.w);
-    L.fore.quaternion.slerp(q2.setFromAxisAngle(Y, -L.sx * A.bend * D2R), A.w);
+    if (!A.ik) {
+      q1.setFromUnitVectors(rest, A.dir);
+      L.arm.quaternion.slerp(q1, A.w);
+      L.fore.quaternion.slerp(q2.setFromAxisAngle(Y, -L.sx * A.bend * D2R), A.w);
+    } else {
+      // two-bone IK in the chest frame (the shoulder bone is treated as fixed)
+      const l1 = ARM1, l2 = ARM2;
+      let d = A.hv.length(); const n = v2.copy(A.hv);
+      d = clamp(d, 0.12, (l1 + l2) * 0.995); n.normalize();
+      const side = v3.crossVectors(A.pole, n); if (side.lengthSq() < 1e-8) side.set(0, 0, 1); side.normalize();
+      const pp = v4.crossVectors(n, side);
+      const aa = (l1 * l1 - l2 * l2 + d * d) / (2 * d), hh = Math.sqrt(Math.max(0, l1 * l1 - aa * aa));
+      const u = tmpT.copy(n).multiplyScalar(aa).addScaledVector(pp, hh);            // elbow
+      const f = tmpD.copy(n).multiplyScalar(d).sub(u).normalize(); u.normalize();
+      const hinge = tmpM.crossVectors(f, u).multiplyScalar(L.sx);
+      if (hinge.lengthSq() < 1e-6) hinge.copy(side).multiplyScalar(-L.sx);
+      hinge.normalize();
+      aimArm(qA, hinge, u, rest); aimArm(qB, hinge, f, rest);
+      qT.copy(L.sh.quaternion).invert();
+      L.arm.quaternion.slerp(q1.copy(qT).multiply(qA), A.w);
+      L.fore.quaternion.slerp(q1.copy(qA).invert().multiply(qB), A.w);
+    }
     L.hand.quaternion.slerp(q2.identity(), A.w * 0.6);
+  }
+  // rotation that maps the arm's rest direction `c` (±X) onto `dir` and its elbow hinge (Y) onto `hinge`
+  function aimArm(out, hinge, dir, c) {
+    bz.crossVectors(dir, hinge).normalize(); by.crossVectors(bz, dir).normalize();
+    mA.makeBasis(dir, by, bz);
+    bz.crossVectors(c, Y).normalize();
+    mB.makeBasis(c, Y, bz);
+    m1.multiplyMatrices(mA, mB.transpose());
+    return out.setFromRotationMatrix(m1);
   }
 
   function solveLeg(s, t, yawNow) {
@@ -607,7 +795,7 @@ export async function createTaker(ctx) {
     if (t > cur.off) {
       const swing = nx ? Math.max(0.12, nx.t - cur.off) : 0.4;
       wC = 1 - smooth(cur.off, cur.off + Math.min(0.2, 0.42 * swing), t);
-      lockY = 1 - smooth(cur.off, cur.off + 0.05, t);
+      lockY = 1 - smooth(cur.off, cur.off + 0.09, t);
       if (nx) { wN = smooth(nx.t - Math.min(0.26, 0.62 * swing), nx.t, t); lockY = Math.max(lockY, smooth(nx.t - 0.035, nx.t, t)); }
       const sum = wC + wN; if (sum > 1) { wC /= sum; wN /= sum; }
     }
@@ -631,8 +819,9 @@ export async function createTaker(ctx) {
       pole.normalize().lerp(K.pole, wK);
       L.toe.quaternion.slerp(qT.setFromAxisAngle(X, -K.toe * D2R), wK);
     }
-    // plan-switch smoothing for a foot that was in the air
-    if (F.fadeT < 0.25 && F.has) { const k = 1 - smoother(0, 0.25, F.fadeT); if (lockY < 1) { ank.lerp(F.fAnk, k * (1 - lockY)); qF.slerp(F.fQ, k * (1 - lockY)); } }
+    // plan-switch smoothing: carry the difference between the old and the new plan's foot as a decaying offset
+    if (F.needOff) { F.offP.copy(F.ank).sub(ank); F.offQ.copy(F.q).multiply(qT.copy(qF).invert()); F.needOff = false; }
+    if (F.fadeT < 0.3) { const k = (1 - smoother(0, 0.3, F.fadeT)) * (1 - lockY); ank.addScaledVector(F.offP, k); qF.premultiply(qT.identity().slerp(F.offQ, k)); }
 
     // keep the sole on (and never under) the turf
     const toeY = ank.y + tmpT.set(TOE[0], TOE[1], TOE[2]).applyQuaternion(qF).y;
@@ -644,8 +833,9 @@ export async function createTaker(ctx) {
     // two-bone IK
     const dvec = tmpD.copy(ank).sub(H);
     let d = dvec.length();
-    const maxD = (L.l1 + L.l2) * 0.9985;
-    if (d > maxD) { dvec.multiplyScalar(maxD / d); d = maxD; ank.copy(H).add(dvec); }
+    // soft reach: ease into full extension instead of snapping the knee straight
+    const full = L.l1 + L.l2, soft0 = full * lerp(0.93, 0.985, lockY * (1 - wK)), span = full * 0.998 - soft0;
+    if (d > soft0) { const d2 = soft0 + span * (1 - Math.exp(-(d - soft0) / span)); dvec.multiplyScalar(d2 / d); d = d2; ank.copy(H).add(dvec); }
     const n = dvec.multiplyScalar(1 / d);
     const hinge = tmpM.crossVectors(pole, n);
     if (hinge.lengthSq() < 1e-8) hinge.set(1, 0, 0).applyQuaternion(qHipsW);
@@ -684,7 +874,11 @@ export async function createTaker(ctx) {
     act.idle.time = clock % act.idle.getClip().duration;
     act.walk.time = (clipPhase(GAIT.walk, ph) % 1) * act.walk.getClip().duration;
     act.run.time = (clipPhase(GAIT.run, ph) % 1) * act.run.getClip().duration;
+    // The mixer only writes a bone when its own result changed, so first hand back last frame's mocap values:
+    // otherwise the procedural edits below would pile up on bones the mixer chose to skip.
+    if (mocapValid) { touched.forEach((b, i) => b.quaternion.copy(mocapQ[i])); bone.Hips.position.copy(mocapHips); }
     mixer.update(0);
+    touched.forEach((b, i) => mocapQ[i].copy(b.quaternion)); mocapHips.copy(bone.Hips.position); mocapValid = true;
 
     // 2. root
     const yawNow = plan.yaw(t);
@@ -714,10 +908,15 @@ export async function createTaker(ctx) {
     if (P.arm.R.w > 0) setArm('R', P.arm.R);
 
     // 4. plan-switch crossfade of the upper body
+    //    (the difference between the old and the new pose is kept as an offset that decays, so nothing freezes)
+    if (fadeInit) {
+      fadeBones.forEach((b, i) => fadeQ[i].multiply(q1.copy(b.quaternion).invert()));
+      fadeHips.sub(hips.position); fadeInit = false;
+    }
     if (fadeT < fadeDur) {
       const k = 1 - smoother(0, fadeDur, fadeT);
-      fadeBones.forEach((b, i) => { if (i > 0 || true) b.quaternion.slerp(fadeQ[i], k); });
-      hips.position.lerp(fadeHips, k);
+      fadeBones.forEach((b, i) => b.quaternion.premultiply(q1.identity().slerp(fadeQ[i], k)));
+      hips.position.addScaledVector(fadeHips, k);
     }
 
     // 5. head
@@ -737,28 +936,24 @@ export async function createTaker(ctx) {
   }
 
   // ------------------------------------------------------------------ API
-  let lastOpts = null;
   function reset(opts) {
     if (opts && opts.foot) hand = opts.foot === 'left' ? -1 : 1;
     footState.L.has = footState.R.has = false;
-    setPlan(readyPlan(), 0);
+    setPlan(readyPlan, 0);
     state = 'ready'; strikeT = Infinity; pendingReact = null; reactAt = -1;
-    pose(0);
   }
   function startRunUp(o = {}) {
     const h = o.foot === 'left' ? -1 : 1;
-    if (h !== hand || !plan || plan.kind !== 'ready') { hand = h; footState.L.has = footState.R.has = false; setPlan(readyPlan(), 0); pose(0); }
-    lastOpts = { duration: o.duration ?? 1.7, aimX: o.aimX ?? 0, aimY: o.aimY ?? 0.3, power: o.power ?? 0.7 };
-    const kp = kickPlan(lastOpts);
-    setPlan(kp, 0.3);
-    strikeT = kp.T; state = 'runup'; pendingReact = null; reactAt = -1;
+    if (h !== hand || !plan || plan.kind !== 'ready') { hand = h; footState.L.has = footState.R.has = false; setPlan(readyPlan, 0); }
+    setPlan(() => kickPlan({ duration: o.duration ?? 1.7, aimX: o.aimX ?? 0, aimY: o.aimY ?? 0.3, power: o.power ?? 0.7 }), 0.3);
+    strikeT = plan.T; state = 'runup'; pendingReact = null; reactAt = -1;
   }
   function react(kind) {
     if (!plan) return;
-    pendingReact = kind;      // filled in below (reactPlan)
-    startReact();
+    if (plan.kind === 'kick' && time < strikeT + 0.45) { pendingReact = kind; reactAt = strikeT + 0.45; return; }   // let the follow-through land first
+    setPlan(kind === 'goal' ? goalPlan : savedPlan, 0.3);
+    state = 'react'; reactAt = -1; pendingReact = null;
   }
-  function startReact() { /* replaced further down */ }
   function update(dt) {
     if (!plan) return;
     time += dt; clock += dt; fadeT += dt; footState.L.fadeT += dt; footState.R.fadeT += dt;
@@ -771,15 +966,15 @@ export async function createTaker(ctx) {
     group, update, reset, startRunUp, react,
     getState: () => state,
     // extras (not part of the contract, handy for the integrator and for tests)
-    getTimeToStrike: () => (plan && plan.kind === 'kick' ? strikeT - time : Infinity),
-    getInfo: () => ({ state, time, plan, feet: footState, hand, hips: hipsW, bone, leg, P }),
+    getTimeToStrike: () => (plan && plan.kind === 'kick' ? strikeT - time : Infinity),   // seconds until contact (negative after)
+    getHeadPosition: (out = new V3()) => bone.Head.getWorldPosition(out),               // needs the scene's matrices up to date
+    getInfo: () => ({ state, time, plan, feet: footState, hand, hips: hipsW, bone }),
     debug: {
       kick() { reset(); startRunUp({ duration: 1.7, aimX: 0.6, aimY: 0.5, power: 0.8 }); },
       goal() { reset(); startRunUp({ duration: 1.7, aimX: 0.6, aimY: 0.5, power: 0.8 }); pendingReact = 'goal'; reactAt = 2.4; },
       saved() { reset(); startRunUp({ duration: 1.7, aimX: 0.6, aimY: 0.5, power: 0.8 }); pendingReact = 'saved'; reactAt = 2.4; },
     },
   };
-  api._internal = { setPlan, P, fwd, lft, step, standToes, footState, get plan() { return plan; }, get time() { return time; }, set state(s) { state = s; } };
   reset();
   return api;
 }

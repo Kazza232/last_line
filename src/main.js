@@ -22,6 +22,7 @@ const ui = {
   setShot(n, total) { $('shot').textContent = 'Penalty ' + n + ' of ' + total; },
   setStreak(k) { [...$('streak').children].forEach((el, i) => el.classList.toggle('on', i < k)); },
   setStatus(text) { $('status').textContent = text; },
+  fade(on) { $('fade').classList.toggle('on', on); },
   flash(text, kind, sub) {
     const el = $('flash'); el.className = ''; void el.offsetWidth;
     $('flash-main').textContent = text; $('flash-sub').textContent = sub || '';
