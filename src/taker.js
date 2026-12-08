@@ -352,11 +352,11 @@ export async function createTaker(ctx) {
     const thP = thS + 0.35 * (thA - thS);                               // plant foot points (nearly) at the target
     const thF = thS + 0.45 * (thA - thS);                               // direction the body carries on in
     const B = [0, 0];
-    const plantAnk = add2(add2(B, lft(thK), 0.235), fwd(thK), -0.05);
+    const plantAnk = add2(add2(B, lft(thK), 0.265), fwd(thK), -0.05);
     const plantToe = add2(plantAnk, fwd(thP), TOE[2]);
-    const Rtd = add2(add2(plantAnk, fwd(thA), -0.42), lft(thA), -0.09);
-    const Rc = add2(add2(plantAnk, fwd(thA), -0.12), lft(thA), -0.09);
-    const Rto = add2(add2(plantAnk, fwd(thF), 0.26), lft(thF), -0.08);
+    const Rtd = add2(add2(plantAnk, fwd(thA), -0.40), lft(thA), -0.02);
+    const Rc = add2(add2(plantAnk, fwd(thA), -0.14), lft(thA), -0.01);
+    const Rto = add2(add2(plantAnk, fwd(thF), 0.24), lft(thF), -0.05);
     const landAnk = add2(add2(B, fwd(thF), 0.88), lft(thF), -0.03);
     const landToe = add2(landAnk, fwd(thF), TOE[2]);
     const Rland = add2(add2(landAnk, fwd(thF), -0.25), lft(thF), 0.07);
@@ -456,32 +456,34 @@ export async function createTaker(ctx) {
     const pushAnk = [push.x - fwd(push.yaw)[0] * 0.02, push.z - fwd(push.yaw)[1] * 0.02];
     const pAl = pushAnk[0] * fK[0] + pushAnk[1] * fK[1], pLa = pushAnk[0] * lK[0] + pushAnk[1] * lK[1];
     const cross = 0.10 + 0.14 * clamp(a, -1, 1);           // follow-through crosses the body more on the natural side
+    const rLa = t => rx0(t) * lK[0] + rz0(t) * lK[1];       // the body's own lateral position in the kick frame
+    const back = rLa(T - 0.12) - 0.20;                      // backswing: the foot trails outside the kicking hip
     const kk = keyed([
       // t,        along,                 lateral,         height,                    foot pitch, toe curl
       [T - 0.275, pAl,                    pLa,             0.16,                       35, 0],
-      [T - 0.20,  lerp(pAl, -1.05, 0.42), lerp(pLa, -0.14, 0.5), 0.36 * lift,          62, 0],
-      [T - 0.12,  -1.04 * reach,          -0.15,           0.60 * lift,                78, 0],
-      [T - 0.06,  -0.80,                  -0.11,           0.47,                       70, 0],
-      [T - 0.03,  -0.54,                  -0.06,           0.31,                       56, 8],
+      [T - 0.20,  lerp(pAl, -1.05, 0.45), lerp(pLa, back, 0.5), 0.38 * lift,           62, 0],
+      [T - 0.12,  -1.0 * reach,           back,            0.64 * lift,                80, 0],
+      [T - 0.06,  -0.78,                  lerp(back, -0.012, 0.4), 0.52,               72, 0],
+      [T - 0.03,  -0.56,                  lerp(back, -0.012, 0.72), 0.34,              56, 8],
       [T,         -0.155,                 -0.012,          0.198 - 0.012 * ay,         38, 22],
-      [T + 0.04,  0.36,                   0.04 + cross * 0.3, 0.37 + 0.05 * ay,        36, 15],
-      [T + 0.10,  0.80 * reach + 0.06,    cross * 0.8,     (0.66 + 0.16 * ay) * lift,  28, 5],
-      [T + 0.16,  0.96,                   cross,           (0.70 + 0.14 * ay) * lift,  18, 0],
-      [T + 0.23,  0.97,                   cross * 0.6,     0.40,                       10, 0],
+      [T + 0.04,  0.42,                   0.03 + cross * 0.3, 0.31 + 0.05 * ay,        36, 15],
+      [T + 0.10,  0.84 * reach + 0.08,    cross * 0.8,     (0.60 + 0.16 * ay) * lift,  28, 5],
+      [T + 0.16,  1.04,                   cross,           (0.74 + 0.14 * ay) * lift,  18, 0],
+      [T + 0.23,  1.0,                    cross * 0.6,     0.42,                       10, 0],
       [T + 0.30,  0.88,                   -0.03,           0.10,                       0, 0],
     ]);
     // pelvis: height, pitch (+ forward), yaw relative to the root (+ = kicking hip forward), roll (+ = kicking hip up)
     const lean = 7 - 15 * ay;                              // chest over the ball for a low one, back for height
     const pk = keyed([
       [T - 0.32, 0.96, 10, -4, 0],
-      [T - 0.20, 0.97, 7, -14, 0],
-      [T - 0.12, 0.925, 3, -24, 2],
-      [T - 0.05, 0.905, lean * 0.4 - 2, -16, 6],
-      [T, 0.915, lean * 0.5 - 3, -2, 9],
-      [T + 0.06, 0.95, lean * 0.3, 14, 8],
-      [T + 0.14, 1.0, 2, 24, 5],
-      [T + 0.22, 1.01, 5, 18, 2],
-      [T + 0.32, 0.93, 9, 8, 0],
+      [T - 0.20, 0.99, 7, -14, 0],
+      [T - 0.12, 0.955, 3, -24, 2],
+      [T - 0.05, 0.965, lean * 0.4 - 2, -16, 6],
+      [T, 0.995, lean * 0.5 - 3, -2, 9],
+      [T + 0.06, 1.02, lean * 0.3 + 2, 14, 8],
+      [T + 0.14, 1.04, 7, 24, 5],
+      [T + 0.22, 1.02, 9, 18, 2],
+      [T + 0.32, 0.93, 10, 8, 0],
       [T + 0.5, 0.95, 8, 0, 0],
     ]);
     // spine (whole chain): pitch, twist toward the standing side, side-bend toward the standing side
@@ -491,9 +493,9 @@ export async function createTaker(ctx) {
       [T - 0.12, -7, 30, 5],
       [T - 0.05, lean * 0.5 - 2, 22, 9],
       [T, lean, 8, 11],
-      [T + 0.06, lean + 6, -10, 9],
-      [T + 0.14, 16, -26, 5],
-      [T + 0.24, 16, -20, 2],
+      [T + 0.06, lean + 8, -10, 9],
+      [T + 0.14, 24, -26, 5],
+      [T + 0.24, 22, -20, 2],
       [T + 0.36, 12, -8, 0],
       [T + 0.5, 8, 0, 0],
     ]);

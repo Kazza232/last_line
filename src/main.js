@@ -54,13 +54,14 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x05070d);
-const camera = new THREE.PerspectiveCamera(75, 1, 0.05, 600);
+const camera = new THREE.PerspectiveCamera(66, 1, 0.05, 600);
 camera.position.set(0, KEEPER.eyeHeight, KEEPER.camZ);
 camera.lookAt(0, 1.05, PITCH.spotZ);
 
-const composer = new EffectComposer(renderer);
+// multisampled, high-range target: smooths the crowd and grass edges and lets the lamps bloom
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.35, 0.7, 0.9);
+const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.5, 0.6, 0.9);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
@@ -69,7 +70,7 @@ function resize() {
   renderer.setSize(w, h, false); composer.setSize(w, h);
   camera.aspect = w / h;
   // keep the sideways view generous on narrow windows
-  camera.fov = THREE.MathUtils.clamp(75 * Math.max(1, 1.6 / camera.aspect) ** 0.6, 75, 95);
+  camera.fov = THREE.MathUtils.clamp(66 * Math.max(1, 1.6 / camera.aspect) ** 0.6, 66, 92);
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize); resize();

@@ -226,7 +226,7 @@ function turfGLSL() {
     // Turf albedo from a fine and a coarse sample of the grass photo:
     // mowing stripes, large patchiness and wear in the goal mouths.
     vec3 slTurf(vec3 fine, vec3 coarse, vec2 xz, float stripeAA) {
-      vec3 g = fine * (0.45 + 2.6 * dot(coarse, vec3(0.3, 0.6, 0.1)));
+      vec3 g = fine * (0.6 + 3.4 * dot(coarse, vec3(0.3, 0.6, 0.1)));
       float tri = abs(fract(xz.y / ${f(STRIPE * 2)}) - 0.5) * 2.0;
       float stripe = smoothstep(0.5 - stripeAA, 0.5 + stripeAA, tri);
       g *= mix(vec3(0.74, 0.78, 0.74), vec3(1.06, 1.02, 0.94), stripe);
@@ -236,7 +236,7 @@ function turfGLSL() {
       float zl = ${f(PITCH.length / 2)} - abs(xz.y + ${f(PITCH.length / 2)});
       float wear = (1.0 - smoothstep(0.3, 1.0, length(vec2(xz.x / 4.2, (zl - 1.6) / 3.0)))) * (0.35 + 0.65 * slFbm(xz * 0.9));
       wear = max(wear, (1.0 - smoothstep(0.2, 1.0, length(vec2(xz.x, zl - ${f(-PITCH.spotZ)}) / 1.3))) * 0.6);
-      return mix(g, vec3(0.115, 0.125, 0.05) * (0.7 + 0.6 * fine.g * 4.0), wear * 0.42);
+      return mix(g, vec3(0.085, 0.09, 0.04) * (0.7 + 0.6 * fine.g * 4.0), wear * 0.34);
     }
 
     float slBox(vec2 p, vec2 b) { vec2 q = abs(p) - b; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0); }
@@ -265,7 +265,7 @@ function turfGLSL() {
       float inside = step(abs(x), ${f(PITCH.halfWidth + LINE_HALF)}) * step(${f(-LINE_HALF)}, zl);
       return m * inside;
     }
-    vec3 slPaint(vec3 turf, float cover) { return mix(turf, vec3(0.80, 0.82, 0.80) * (0.8 + turf.g * 1.2), cover * 0.94); }
+    vec3 slPaint(vec3 turf, float cover) { return mix(turf, vec3(0.60, 0.62, 0.60) * (0.82 + turf.g * 1.1), cover * 0.94); }
   `;
 }
 
@@ -327,7 +327,7 @@ function buildGrassBlades(group, grass) {
     const dir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), out = new THREE.Vector3(-dir.z, 0, dir.x);
     const base = out.clone().multiplyScalar(0.016 * (k - 0.5));
     const at = (s, h) => base.clone().addScaledVector(dir, s).addScaledVector(out, lean * h * h * 0.02).setY(h);
-    const dark = new THREE.Color(0.74, 0.74, 0.74), mid = new THREE.Color(0.95, 0.95, 0.95), tip = new THREE.Color(1.18, 1.18, 1.18);
+    const dark = new THREE.Color(0.74, 0.74, 0.74), mid = new THREE.Color(0.95, 0.95, 0.95), tip = new THREE.Color(1.08, 1.08, 1.08);
     const tri = (p, c) => p.forEach((v, i) => { tuft.p.push(v.x, v.y, v.z); tuft.n.push(0, 1, 0); tuft.uv.push(0, 0); tuft.c.push(c[i].r, c[i].g, c[i].b); });
     tri([at(-w, 0), at(w, 0), at(w * 0.7, 0.55)], [dark, dark, mid]);
     tri([at(-w, 0), at(w * 0.7, 0.55), at(-w * 0.7, 0.55)], [dark, mid, mid]);
@@ -365,7 +365,7 @@ function buildGrassBlades(group, grass) {
       .replace('#include <color_fragment>', /* glsl */`#include <color_fragment>
         vec2 slUv = vSlRoot / ${TURF_TILE.toFixed(2)};
         // the root is constant over a blade, so pick the mip levels by hand
-        vec3 slFine = textureLod(slGrass, slUv, 6.0).rgb * (0.84 + 0.36 * slHash(vSlRoot * 91.7));
+        vec3 slFine = textureLod(slGrass, slUv, 6.0).rgb * (0.8 + 0.3 * slHash(vSlRoot * 91.7));
         vec3 slCoarse = textureLod(slGrass, slUv * 0.19 + vec2(0.37, 0.11), 3.0).rgb;
         diffuseColor.rgb *= slPaint(slTurf(slFine, slCoarse, vSlRoot, 0.01), slLines(vSlRoot));`)
       // blades are lit like the ground they grow from, whichever way they face
@@ -479,7 +479,7 @@ function netMaterial(shared) {
         // a bulge where the ball lands, then a ring that runs out and dies away
         float bulge = exp(-r * r * 1.6) * exp(-age * 2.6) * 1.7;
         float ring = cos(r * 6.5 - age * 15.0) * exp(-r * 0.9) * exp(-age * 2.0);
-        float hit = uHitPower * step(0.0, age) * smoothstep(0.0, 0.05, age) * (bulge + ring) * 0.2;
+        float hit = uHitPower * step(0.0, age) * smoothstep(0.0, 0.05, age) * (bulge + ring) * 0.28;
         float breeze = 0.012 * sin(uTime * 1.6 + p.x * 2.1 + p.y * 1.3);
         p += normal * aPin * (hit + breeze);
         vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
@@ -547,7 +547,7 @@ function seatTexture() {
 
 const BOARD_WORDS = [
   { text: 'LAST LINE', bg: '#0b3f9c', fg: '#ffffff' },
-  { text: 'KEEP IT OUT', bg: '#f2f4f7', fg: '#0b2f78' },
+  { text: 'KEEP IT OUT', bg: '#c4cad4', fg: '#0b2f78' },
   { text: 'SAFE HANDS', bg: '#07090d', fg: '#ffd23c' },
   { text: 'MERIDIAN DIVISION', bg: '#0a6d5c', fg: '#eafff8' },
 ];
@@ -746,7 +746,7 @@ function buildBoards(group, path, textures) {
 /** Walks every seat of the bowl, calling visit(seat) for the occupied ones. */
 function forEachSeat(path, rand, visit) {
   const B = BOWL, aisle = path.total / B.aisles;
-  const away = { u0: path.pieces[1].u0 - 6, u1: path.pieces[2].u0 + 15 };     // far right corner
+  const away = { u0: path.pieces[1].u0 + 3, u1: path.pieces[2].u0 + 7 };     // far right corner
   [B.lower, B.upper].forEach((tier, tierIndex) => {
     const rowCount = Math.floor((tier.d1 - tier.d0 - 0.6) / B.rowDepth);
     for (let row = 0; row < rowCount; row++) {
@@ -771,9 +771,9 @@ function forEachSeat(path, rand, visit) {
 
 function pickShirt(rand, away, out) {
   const r = rand(), kit = away ? KITS.away : KITS.home;
-  if (r < (away ? 0.74 : 0.6)) out.set(kit.shirt).offsetHSL((rand() - 0.5) * 0.02, 0, (rand() - 0.5) * 0.1);
-  else if (r < (away ? 0.84 : 0.76)) out.set(away ? 0x16181d : 0xe9edf2);
-  else out.setHSL(rand(), 0.15 + rand() * 0.25, 0.08 + rand() * 0.3);        // coats and jackets
+  if (r < (away ? 0.74 : 0.62)) out.set(kit.shirt).offsetHSL((rand() - 0.5) * 0.02, 0, (rand() - 0.5) * 0.1);
+  else if (r < (away ? 0.84 : 0.72)) out.set(away ? 0x16181d : 0xc9cdd6);
+  else out.setHSL(rand(), 0.08 + rand() * 0.2, 0.05 + rand() * 0.22);        // coats and jackets
   return out;
 }
 
@@ -785,7 +785,7 @@ function buildCrowd(group, path, textures, shared) {
     pickShirt(rand, s.away, color);
     shirt.push(color.r * 255, color.g * 255, color.b * 255);
     // floodlight falls off towards the back of each tier, under the overhang and the roof
-    const light = s.tier === 0 ? lerp(1.0, 0.72, s.depth) * (s.depth > 0.8 ? 0.6 : 1) : lerp(0.95, 0.5, s.depth);
+    const light = s.tier === 0 ? lerp(1.0, 0.7, s.depth) * (s.depth > 0.8 ? 0.55 : 1) : lerp(0.9, 0.38, s.depth);
     misc.push(rand() * 255, rand() * 255, rand() * 255, light * 255);
     seats.push(s);
   });
@@ -819,14 +819,14 @@ function buildCrowd(group, path, textures, shared) {
         float pose = iMisc.z > 0.8 ? 1.0 : 0.0;                         // some always stand
         if (iMisc.z < 0.03 && fidget > 0.6) pose = 2.0;                 // the odd idle cheer
         if (excited > 0.02) pose = iMisc.z < 0.12 ? 3.0 : (beat > -0.2 ? 2.0 : 1.0);
-        float jump = excited * abs(beat) * 0.3 + 0.012 * sin(uTime * 1.3 + phase);
+        float jump = excited * abs(beat) * 0.38 + 0.012 * sin(uTime * 1.3 + phase);
         vec3 side = vec3(-iDir.y, 0.0, iDir.x);
         vec3 p = iPos + side * (position.x * ${(FAN.cellW / FAN.cellH * FAN.height).toFixed(3)} + 0.02 * fidget)
                + vec3(0.0, position.y * ${FAN.height.toFixed(2)} + jump, 0.0);
         vUv = vec2((uv.x + pose) / ${FAN.poses.toFixed(1)}, uv.y);
         vShirt = iShirt;
         vSkin = mix(vec3(0.78, 0.55, 0.42), vec3(0.30, 0.19, 0.13), step(0.6, fract(seed * 7.3)) * fract(seed * 3.1));
-        vLight = iMisc.w * (1.0 + 0.25 * excited);
+        vLight = iMisc.w * (1.0 + 0.3 * excited);
         vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mvPosition;
         #include <fog_vertex>
@@ -844,7 +844,7 @@ function buildCrowd(group, path, textures, shared) {
         float texels = length(fwidth(vUv * vec2(${(FAN.cellW * FAN.poses).toFixed(1)}, ${FAN.cellH.toFixed(1)})));
         if (t.a < mix(0.5, 0.2, clamp((texels - 5.0) / 16.0, 0.0, 1.0))) discard;
         vec3 m = min(t.rgb / max(t.a, 0.02), 1.0);
-        vec3 col = mix(mix(vec3(0.05, 0.055, 0.07), vShirt, m.g), vSkin, m.b) * m.r * vLight * 1.15;
+        vec3 col = mix(mix(vec3(0.05, 0.055, 0.07), vShirt, m.g), vSkin, m.b) * m.r * vLight * 0.92;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -948,7 +948,7 @@ function buildSparkles(group, seats, shared, renderer) {
   const rand = makeRandom(5), count = 4000, pos = [], seed = [];
   for (let i = 0; i < count; i++) {
     const s = seats[Math.floor(rand() * seats.length)];
-    pos.push(s.x, s.y + 1.45, s.z); seed.push(rand());
+    pos.push(s.x - s.nx * 0.35, s.y + 1.5, s.z - s.nz * 0.35); seed.push(rand());   // held out in front
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -963,7 +963,7 @@ function buildSparkles(group, seats, shared, renderer) {
       void main() {
         float slot = floor(uTime * 9.0 + aSeed * 37.0);
         float roll = fract(sin(slot * 12.9898 + aSeed * 78.233) * 43758.5453);
-        vOn = step(1.0 - (0.004 + 0.07 * uHype * uHype), roll);
+        vOn = step(1.0 - (0.0015 + 0.07 * uHype * uHype), roll);
         gl_Position = vOn > 0.5 ? projectionMatrix * modelViewMatrix * vec4(position, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
         gl_PointSize = uSize;
       }`,
@@ -986,7 +986,7 @@ function buildSparkles(group, seats, shared, renderer) {
 
 /** Lamp banks along the roof edge and on the four corner towers, plus their haze. */
 function buildFloodlights(group, path, textures) {
-  const lamps = [], glows = [];
+  const lamps = [], centres = [], sizes = [];   // sizes: radius in metres, strength
   const m = new THREE.Matrix4(), X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3();
   const addBank = (f, d, y, tilt, w, h) => {
     Z.set(-f.nx * Math.cos(tilt), -Math.sin(tilt), -f.nz * Math.cos(tilt));
@@ -998,13 +998,13 @@ function buildFloodlights(group, path, textures) {
   const bays = 56;
   for (let i = 0; i < bays; i++) {
     const p = addBank(path.frameAt((i + 0.5) * path.total / bays), BOWL.roofFront - 0.5, BOWL.roofFrontY - 0.5, 0.6, 4.4, 1.1);
-    glows.push(p.x, p.y, p.z, 7, 0.5);
+    centres.push(p.x, p.y, p.z); sizes.push(7, 0.5);
   }
   for (const corner of [1, 3, 5, 7]) {
     const f = path.frameAt(path.pieces[corner].u0 + path.pieces[corner].len / 2);
     for (let row = 0; row < 4; row++) addBank(f, 48.4, 47 + row * 3.1, 0.3, 12.5, 2.8);
     const p = framePoint(f, 47.5, 51.6);
-    glows.push(p.x, p.y, p.z, 20, 1.0, p.x, p.y, p.z, 70, 0.22);
+    centres.push(p.x, p.y, p.z, p.x, p.y, p.z); sizes.push(20, 1.0, 70, 0.22);
   }
 
   const banks = new THREE.InstancedMesh(
@@ -1020,14 +1020,9 @@ function buildFloodlights(group, path, textures) {
   const geo = new THREE.InstancedBufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
   geo.setIndex([0, 1, 2, 0, 2, 3]);
-  geo.setAttribute('iGlow', new THREE.InstancedBufferAttribute(new Float32Array(glows), 5));
-  // (a 5-wide attribute is not valid GLSL; split it)
-  const data = new Float32Array(glows), n = data.length / 5, centre = new Float32Array(n * 3), size = new Float32Array(n * 2);
-  for (let i = 0; i < n; i++) { centre.set(data.subarray(i * 5, i * 5 + 3), i * 3); size.set(data.subarray(i * 5 + 3, i * 5 + 5), i * 2); }
-  geo.deleteAttribute('iGlow');
-  geo.setAttribute('iCentre', new THREE.InstancedBufferAttribute(centre, 3));
-  geo.setAttribute('iSize', new THREE.InstancedBufferAttribute(size, 2));
-  geo.instanceCount = n;
+  geo.setAttribute('iCentre', new THREE.InstancedBufferAttribute(new Float32Array(centres), 3));
+  geo.setAttribute('iSize', new THREE.InstancedBufferAttribute(new Float32Array(sizes), 2));
+  geo.instanceCount = sizes.length / 2;
   const haze = new THREE.Mesh(geo, new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: /* glsl */`
@@ -1084,8 +1079,8 @@ function buildLights(group) {
     group.add(light, light.target);
     return light;
   };
-  const key = add(34, 22, 2.3);
-  const fill = add(-36, 20, 1.7);
+  const key = add(34, 22, 2.7);
+  const fill = add(-36, 20, 1.5);
   const rimRight = add(40, -84, 1.0), rimLeft = add(-40, -84, 1.0);
 
   key.castShadow = true;
@@ -1159,7 +1154,7 @@ export async function createStadium(ctx) {
   const board = boardTexture();
   const textures = {
     seats: seatTexture(), fans: fanAtlas(), lamps: lampTexture(), screen: screenTexture(),
-    boardMaterial: new THREE.MeshBasicMaterial({ map: board, color: new THREE.Color(1.45, 1.45, 1.45) }),
+    boardMaterial: new THREE.MeshBasicMaterial({ map: board, color: new THREE.Color(1.2, 1.2, 1.2) }),
     ribbonMaterial: new THREE.MeshBasicMaterial({ map: board, color: new THREE.Color(0.8, 0.8, 0.8) }),
   };
 

@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Stadium check (dev tool)</title>
+<style>html,body{margin:0;height:100%;background:#000;color:#9fb;font:12px monospace;overflow:hidden}canvas{display:block}#info{position:fixed;left:6px;top:6px;white-space:pre;text-shadow:0 0 3px #000}</style>
+<div id="info"></div>
+<script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script>
+<script type="module">
+/* Dev tool for src/stadium.js: like preview.html, but renders through the same
+   bloom chain as the game and can stand a dummy on the penalty spot.
+   Query: cam, look, fov, t (as preview.html) plus
+     hype=0..1     crowd excitement
+     dummy=1       a 1.8 m figure on the penalty spot (to judge light and shadow)
+     net=x,y,z     ripple the keeper's net from this point at t=0
+     bloom=0       plain render without the post chain
+     scale=2       render at this multiple of the window size */
+import * as THREE from 'three';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { KEEPER, PITCH, KITS } from '../src/world.js';
+import { createStadium } from '../src/stadium.js';
+
+const Q = new URLSearchParams(location.search);
+const vec = (s, d) => s ? new THREE.Vector3(...s.split(',').map(Number)) : d;
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(+(Q.get('scale') || 1));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05070d);
+const env = await new RGBELoader().loadAsync('../assets/env/night.hdr');
+env.mapping = THREE.EquirectangularReflectionMapping;
+scene.environment = env;
+scene.environmentIntensity = 0.6;
+
+const camera = new THREE.PerspectiveCamera(+(Q.get('fov') || 75), innerWidth / innerHeight, 0.05, 600);
+camera.position.copy(vec(Q.get('cam'), new THREE.Vector3(0, KEEPER.eyeHeight, KEEPER.camZ)));
+camera.lookAt(vec(Q.get('look'), new THREE.Vector3(0, 1.0, PITCH.spotZ)));
+
+const stadium = await createStadium({ THREE, renderer, scene, camera, textureLoader: new THREE.TextureLoader(), assets: '../assets/' });
+scene.add(stadium.group);
+stadium.setHype(+(Q.get('hype') || 0));
+if (Q.get('net')) stadium.netHit(vec(Q.get('net')), 1);
+
+if (Q.get('dummy')) {
+  const mat = new THREE.MeshStandardMaterial({ color: KITS.away.shirt, roughness: 0.7 });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 1.08, 6, 16), mat);
+  body.position.set(0, 0.78, PITCH.spotZ);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 16, 12), new THREE.MeshStandardMaterial({ color: KITS.away.skin, roughness: 0.6 }));
+  head.position.set(0, 1.68, PITCH.spotZ);
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 }));
+  ball.position.set(0.5, 0.11, PITCH.spotZ + 0.6);
+  for (const m of [body, head, ball]) { m.castShadow = m.receiveShadow = true; scene.add(m); }
+}
+
+let composer = null;
+if (Q.get('bloom') !== '0') {
+  composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 }));
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.5, 0.6, 0.9));
+  composer.addPass(new OutputPass());
+}
+
+let simT = 0;
+const step = dt => { simT += dt; stadium.update(dt, simT); };
+for (let t = 0, T = +(Q.get('t') || 0); t < T; t += 1 / 60) step(1 / 60);
+
+let frames = 0, last = performance.now();
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (!Q.get('freeze')) step(dt);
+  renderer.info.autoReset = false; renderer.info.reset();
+  if (composer) composer.render(); else renderer.render(scene, camera);
+  if (++frames === 3) window.__ready = true;
+  document.getElementById('info').textContent = 'stadium  t=' + simT.toFixed(2) + '  draw calls ' + renderer.info.render.calls + '  tris ' + renderer.info.render.triangles;
+});
+</script>
