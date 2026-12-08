@@ -475,6 +475,10 @@
     strength: c[4]!=null ? c[4] : (0.35 + ((i*37)%100)/100*0.55)
   }));
 
+  // weakest / strongest club in the league, used to scale a live match to its opponent
+  const STR_MIN = Math.min(...CLUBS.map(c=>c.strength));
+  const STR_MAX = Math.max(...CLUBS.map(c=>c.strength));
+
   /* ---------- difficulty presets ---------- */
   // flightMs: time ball is in the air. tell: ms before impact the target ring shows.
   // shots: shots faced per match. feint: chance the ball switches target once.
@@ -517,24 +521,24 @@
   }
   // a football-style out-of-10 rating driven by save rate, nudged by clean sheets
   function keeperRating(k){
-    if(!k || !k.faced) return 6.0;
-    const pct=k.saves/k.faced;
+    if(!k.faced) return null;              // nothing to rate yet
     const cleanBonus=k.matches? (k.clean/k.matches)*0.6 : 0;
-    return clamp(4.3 + pct*5.2 + cleanBonus, 1, 10);
+    return clamp(4.3 + (k.saves/k.faced)*5.2 + cleanBonus, 1, 10);
   }
+  function ratingText(k){ const r=keeperRating(k); return r==null? "–" : r.toFixed(1); }
+  function savePct(k){ return k.faced? Math.round(k.saves/k.faced*100) : 0; }
   function statTile(v,label,cls){
     return `<div class="stat ${cls||''}"><div class="v">${v}</div><div class="k">${label}</div></div>`;
   }
   function renderKeeper(elId){
     const k=G.kp||freshKeeper();
-    const pct=k.faced? Math.round(k.saves/k.faced*100):0;
     $(elId).innerHTML =
       statTile(k.matches,"Apps")+
       statTile(k.faced,"Shots faced")+
-      statTile(pct+"%","Save rate")+
+      statTile(k.faced? savePct(k)+"%" : "–","Save rate")+
       statTile(k.clean,"Clean sheets")+
       statTile(k.best,"Best streak")+
-      statTile(keeperRating(k).toFixed(1),"Rating","rating");
+      statTile(ratingText(k),"Rating","rating");
   }
 
   /* ---------- helpers ---------- */
@@ -882,7 +886,7 @@
     phase:"idle",         // idle | windup | flight | resolve | done
     tPhase:0,             // ms elapsed in current phase
     shot:0, shots:5,
-    mFaced:0, mSaves:0, mConceded:0,   // this match's keeper tallies
+    mFaced:0, mSaves:0, mConceded:0, mBest:0,   // this match's keeper tallies
     homeGoals:0, awayGoals:0,
     homeIsMe:true,
     oppId:null,
@@ -895,7 +899,6 @@
     tellMs:640,           // per-match read time, shaped by opponent strength
     feintChance:0,        // per-match feint probability, shaped by opponent strength
     cornerBias:0,         // 0 = shots anywhere, 1 = takers hunt the corners
-    oppStrength:0.6, oppSp:0.5,
     resultText:"",
     lastSave:false,
     resolveHold:0,
@@ -910,8 +913,10 @@
     flashA:0, flashCol:"#ffffff",  // full-frame flash overlay (alpha + colour)
     ripple:null,       // {x,y,age,life,col} parry shock ring on a save
   };
-  // players who prefer reduced motion get the outcomes without shake/flash/ripple
+  // players who prefer reduced motion get the outcomes without shake/flash/ripple/sparkle
   const REDUCED = (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+  const WINDUP_MS = 620;   // run-up before the ball is struck
 
   function goalRect(){
     // inner goal mouth rectangle in screen space
@@ -933,11 +938,10 @@
     const [h,a]=fx;
     M.homeIsMe = (h===G.myId);
     M.oppId = M.homeIsMe? a : h;
-    // --- opponent strength now shapes the LIVE match, not just simulated ones ---
-    const oppStrength = clamp(CLUBS[M.oppId].strength, 0, 1);
+    // --- opponent strength shapes the live match, not just the simulated ones ---
+    const oppStrength = CLUBS[M.oppId].strength;
     // sp: 0 for the weakest club in the league, 1 for the strongest
-    const sp = clamp((oppStrength - 0.40) / (0.92 - 0.40), 0, 1);
-    M.oppStrength = oppStrength; M.oppSp = sp;
+    const sp = clamp((oppStrength - STR_MIN) / ((STR_MAX - STR_MIN) || 1), 0, 1);
     // stronger takers: faster flight, shorter read, more disguise, an extra shot
     M.flightMs = Math.round(G.diff.flight * (1.12 - 0.24*sp));
     M.tellMs   = Math.round(G.diff.tell   * (1.12 - 0.30*sp));
@@ -947,7 +951,7 @@
     // higher tiers and stronger takers aim for the corners instead of the middle
     M.cornerBias = clamp((G.diff.bars-1)/3*0.55 + sp*0.5, 0, 1);
     M.shot=0; M.homeGoals=0; M.awayGoals=0; M.streak=0;
-    M.mFaced=0; M.mSaves=0; M.mConceded=0;
+    M.mFaced=0; M.mSaves=0; M.mConceded=0; M.mBest=0;
     M.particles=[]; M.trail=[];
     M.shake=0; M.flashA=0; M.ripple=null;
     M.phase="idle"; M.tPhase=0; M.resolveHold=0;
@@ -1028,7 +1032,7 @@
     if(saved) M.mSaves++; else M.mConceded++;
     if(saved){
       M.streak++;
-      if(G.kp && M.streak>G.kp.best) G.kp.best=M.streak;
+      M.mBest=Math.max(M.mBest, M.streak);
       // parry shock-ring where the hands met the ball
       juiceRipple(M.rgx, M.rgy, "#24e6c8");
       juiceFlash("#eafffb", 0.34);
@@ -1065,13 +1069,13 @@
   function juiceFlash(col, a){ if(!REDUCED){ M.flashCol=col; M.flashA=Math.max(M.flashA, a); } }
   function juiceRipple(x,y,col){ if(!REDUCED) M.ripple={ x, y, age:0, life:360, col }; }
   function crowdCheer(col, n){
-    // spark a burst of camera-flash dots up in the stand
+    // camera flashes that twinkle in place up in the stand
+    if(REDUCED) return;
     const standTop=VH*0.10, standH=VH*0.20;
     for(let i=0;i<n;i++){
       M.particles.push({
-        x:rnd()*VW, y:standTop + rnd()*standH,
-        vx:(rnd()-0.5)*0.6, vy:(rnd()-0.5)*0.6 - 0.3,
-        life:1, col, r:1.5+rnd()*2.2
+        x:rnd()*VW, y:standTop + rnd()*standH, vx:0, vy:0, g:0,
+        life:0.4+rnd()*0.6, fade:0.035, col, r:1.5+rnd()*2.2
       });
     }
   }
@@ -1084,6 +1088,7 @@
       G.kp.saves   += M.mSaves;
       G.kp.conceded+= M.mConceded;
       if(M.mConceded===0) G.kp.clean++;
+      G.kp.best = Math.max(G.kp.best, M.mBest);
     }
     // record result
     const fx=myFixtureThisWeek(); const [h,a]=fx;
@@ -1109,7 +1114,7 @@
     const keptClean = M.mConceded===0;
     $("res-detail").innerHTML =
       `${me.name} ${M.homeIsMe?"(H)":"(A)"} vs ${opp.name}<br>`+
-      `Best save streak counted for ${Math.floor((M.homeIsMe?M.homeGoals:M.awayGoals))} attacking goal(s).<br>`+
+      `Save streaks earned ${myG} goal${myG===1?"":"s"} at the other end.<br>`+
       `<span style="color:var(--cyan)">${M.mSaves}/${M.mFaced} shots kept out${keptClean?" · clean sheet":""}</span><br>`+
       `<b style="color:${col}">${pts} point${pts===1?"":"s"}</b> earned this week.`;
     show("s-result");
@@ -1249,13 +1254,12 @@
     const s = 17;
 
     // ---- animation drivers from the match phase ----
-    // approach: 0 = start of run-up, 1 = planted over the ball
-    // swing:   -1 = leg drawn fully back, +1 = whipped through
-    // lean:     torso lean, + = leaning into the shot
-    let approach=1, swing=0, lean=0, bob=0, side=0;
+    // swing: -1 = leg drawn fully back, +1 = whipped through
+    // lean:  torso lean, + = leaning into the shot
+    // bob / side: footfalls and sideways offset during the run-up
+    let swing=0, lean=0, bob=0, side=0;
     if(M.phase==="windup"){
-      const w=clamp(M.tPhase/620,0,1);
-      approach=w;
+      const w=clamp(M.tPhase/WINDUP_MS,0,1);
       swing = -Math.sin(w*Math.PI*0.5);          // eases to -1 (fully cocked)
       lean  = -0.18 + 0.30*w;
       bob   = Math.abs(Math.sin(w*Math.PI*3))*1.6; // footfalls on the run-up
@@ -1266,7 +1270,7 @@
       lean  = 0.12 + 0.26*st;
     } else if(M.phase==="resolve"){
       swing = 0.85; lean = 0.24;                   // held follow-through
-    } else { swing = 0; lean = 0; }
+    }
 
     ctx.save();
     ctx.translate(x - side, y - bob);
@@ -1278,11 +1282,12 @@
 
     // ---- kicking leg (sweeps from behind through the ball) ----
     const t=(swing+1)/2;                            // 0..1
-    const legAng = 3.6 + (0.9-3.6)*t;               // rad: up-back -> down-forward
+    // screen-space angle (y down): behind the hip -> straight down -> out in front
+    const legAng = 2.75 + (0.35-2.75)*t;
     const legLen = s*0.78;
-    const kx = Math.cos(legAng)*legLen, ky = -Math.sin(legAng)*legLen + s*0.05;
+    const kx = Math.cos(legAng)*legLen, ky = Math.sin(legAng)*legLen;
     ctx.strokeStyle=opp.c2; ctx.lineWidth=3;
-    ctx.beginPath(); ctx.moveTo(0,hipY); ctx.lineTo(kx*0.55, hipY+ky*0.55); ctx.lineTo(kx, hipY+ky); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0,hipY); ctx.lineTo(kx, hipY+ky); ctx.stroke();
 
     // ---- plant leg (holds firm just behind the ball) ----
     ctx.strokeStyle=opp.c1; ctx.lineWidth=3;
@@ -1531,7 +1536,7 @@
   function updateParticles(dt){
     const f=dt/16.67;
     for(const p of M.particles){
-      p.x+=p.vx*f; p.y+=p.vy*f; p.vy+=0.16*f; p.life-=0.022*f;
+      p.x+=p.vx*f; p.y+=p.vy*f; p.vy+=(p.g==null?0.16:p.g)*f; p.life-=(p.fade||0.022)*f;
     }
     if(M.particles.length) M.particles=M.particles.filter(p=>p.life>0);
   }
@@ -1559,7 +1564,10 @@
     ctx.clearRect(0,0,VW,VH);
     ctx.save();
     if(M.shake>0.2){
-      ctx.translate((Math.random()*2-1)*M.shake, (Math.random()*2-1)*M.shake);
+      // zoom in by the shake distance so the jolt never exposes the canvas edge
+      const k=1 + 2*M.shake/Math.min(VW,VH);
+      ctx.translate(VW/2 + (rnd()*2-1)*M.shake, VH/2 + (rnd()*2-1)*M.shake);
+      ctx.scale(k,k); ctx.translate(-VW/2,-VH/2);
     }
     drawBackground();
     drawPitch();
@@ -1603,7 +1611,7 @@
     if(M.ripple){ M.ripple.age+=dt; if(M.ripple.age>=M.ripple.life) M.ripple=null; }
 
     if(M.phase==="windup"){
-      if(M.tPhase>620){ M.phase="flight"; M.tPhase=0; M.ballDrift=rint(0,40); Sound.kick(); }
+      if(M.tPhase>WINDUP_MS){ M.phase="flight"; M.tPhase=0; M.ballDrift=rint(0,40); Sound.kick(); }
     } else if(M.phase==="flight"){
       // feint switch
       if(M.willFeint && !M.switched && M.tPhase/M.flightMs>=M.switchAt){ M.switched=true; }
@@ -1634,8 +1642,7 @@
     else if(myPos>=18) line=`${CLUBS[G.myId].name} finished ${ord(myPos)} — relegated. ${me.pts} pts.`;
     else line=`${CLUBS[G.myId].name} finished ${ord(myPos)} of 20 with ${me.pts} pts.`;
     const k=G.kp||freshKeeper();
-    const pct=k.faced? Math.round(k.saves/k.faced*100):0;
-    line += ` Keeper: ${pct}% saves, ${k.clean} clean sheet${k.clean===1?"":"s"}, ${keeperRating(k).toFixed(1)} rating.`;
+    if(k.faced) line += ` Keeper: ${savePct(k)}% saves, ${k.clean} clean sheet${k.clean===1?"":"s"}, ${ratingText(k)} rating.`;
     $("end-summary").textContent=line;
     renderKeeper("end-keepcard");
   }
@@ -1661,7 +1668,7 @@
      Fixtures are deterministic, so only club, difficulty, week and the
      league table need to be stored.
      ================================================================ */
-  const SAVE_KEY = "lastline.save.v2";
+  const SAVE_KEY = "lastline.save.v2";   // storage slot name only; the payload carries its own version
 
   function serialize(){
     return { v:3, club:G.myId, diff:G.diffName, week:G.week, table:G.table, kp:G.kp };
