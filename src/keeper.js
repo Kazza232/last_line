@@ -30,6 +30,8 @@ export function createKeeper(camera, gloves, dom) {
   const camPos = new THREE.Vector3(0, KEEPER.eyeHeight, KEEPER.camZ), camVel = { x: 0, y: 0 };
   const look = new THREE.Vector3(), shoulderL = new THREE.Vector3(), shoulderR = new THREE.Vector3();
   const qRoll = new THREE.Quaternion(), zAxis = new THREE.Vector3(0, 0, 1), tmp = new THREE.Vector3();
+  const qTiltL = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.24, 0.17, 0, 'YXZ'));
+  const qTiltR = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.24, -0.17, 0, 'YXZ'));
   const keys = new Set();
   let enabled = false, closing = 0, shake = 0, time = 0, auto = null, roll = 0;
   const hand = { left: new THREE.Vector3(), right: new THREE.Vector3() };
@@ -64,18 +66,19 @@ export function createKeeper(camera, gloves, dom) {
     centre.x = smoothDamp(centre.x, target.x, vel, 'x', SMOOTH, MAX_SPEED, dt);
     centre.y = smoothDamp(centre.y, target.y, vel, 'y', SMOOTH, MAX_SPEED, dt);
 
-    // the head follows the hands: lean across, drop when diving low and wide, roll into the dive
+    // your body goes with your hands, because arms are only so long: the eyes trail the gloves
+    // by up to a forearm's length, drop when you go low and wide, and the head rolls into the dive
     const wide = Math.abs(centre.x) / R.maxX, low = 1 - THREE.MathUtils.clamp(centre.y / 1.4, 0, 1);
-    const wantX = centre.x * 0.62;
-    const wantY = KEEPER.eyeHeight + (centre.y - READY_Y) * 0.22 - wide * (0.25 + 0.55 * low);
-    camPos.x = smoothDamp(camPos.x, wantX, camVel, 'x', 0.16, 8, dt);
-    camPos.y = smoothDamp(camPos.y, Math.max(0.45, wantY), camVel, 'y', 0.16, 6, dt);
-    roll += ((-centre.x / R.maxX) * 0.30 - roll) * (1 - Math.exp(-dt / 0.14));
+    const wantX = centre.x - THREE.MathUtils.clamp(centre.x * 0.3, -0.2, 0.2);
+    const wantY = KEEPER.eyeHeight + (centre.y - READY_Y) * 0.62 - wide * (0.10 + 0.35 * low);
+    camPos.x = smoothDamp(camPos.x, wantX, camVel, 'x', 0.11, 9, dt);
+    camPos.y = smoothDamp(camPos.y, Math.max(0.42, wantY), camVel, 'y', 0.11, 7, dt);
+    roll += ((-centre.x / R.maxX) * 0.26 - roll) * (1 - Math.exp(-dt / 0.14));
 
     shake *= Math.exp(-dt / 0.12);
     const breathe = Math.sin(time * 1.7) * 0.006;
     camera.position.set(camPos.x + (Math.random() - 0.5) * shake, camPos.y + breathe + (Math.random() - 0.5) * shake, camPos.z);
-    look.set(camPos.x * 0.55 + centre.x * 0.10, 1.05 + (centre.y - READY_Y) * 0.18, -11);
+    look.set(camPos.x * 0.82, 1.0 + (camPos.y - KEEPER.eyeHeight) * 0.5, -11);
     camera.up.set(0, 1, 0);
     camera.lookAt(look);
     camera.rotateZ(roll);
@@ -83,9 +86,9 @@ export function createKeeper(camera, gloves, dom) {
     // hands: side by side, closing together as the ball arrives
     const want = ballInfo && ballInfo.arriving ? 1 : 0;
     closing += (want - closing) * (1 - Math.exp(-dt / 0.09));
-    const gap = THREE.MathUtils.lerp(0.20, 0.105, closing);
+    const gap = THREE.MathUtils.lerp(0.19, 0.105, closing);
     // fingers point away from the chest: up for high balls, out for wide ones, down for low ones
-    const chestX = camPos.x * 0.9, chestY = camPos.y - 0.55;
+    const chestX = camPos.x, chestY = camPos.y - 0.5;
     const ang = Math.atan2(-(centre.x - chestX), Math.max(-0.6, centre.y - chestY) + 0.35);
     qRoll.setFromAxisAngle(zAxis, ang);
     tmp.set(gap, 0, 0).applyQuaternion(qRoll);
@@ -93,13 +96,14 @@ export function createKeeper(camera, gloves, dom) {
     hand.right.set(centre.x + tmp.x, centre.y + tmp.y, KEEPER.gloveZ);
     if (gloves) {
       gloves.left.position.copy(hand.left); gloves.right.position.copy(hand.right);
-      gloves.left.quaternion.setFromAxisAngle(zAxis, ang + 0.16 * (1 - closing));
-      gloves.right.quaternion.setFromAxisAngle(zAxis, ang - 0.16 * (1 - closing));
+      // fingers lean a little outward and tip away from you; palms turn slightly inward
+      gloves.left.quaternion.setFromAxisAngle(zAxis, ang + 0.17 * (1 - closing)).multiply(qTiltL);
+      gloves.right.quaternion.setFromAxisAngle(zAxis, ang - 0.17 * (1 - closing)).multiply(qTiltR);
       const speed = Math.hypot(vel.x, vel.y);
       gloves.setSpread(THREE.MathUtils.clamp(0.25 + speed / 6 + closing * 0.5, 0, 1));
       // shoulders sit below and beside the eyes, tilted with the head
-      shoulderL.set(-0.21, -0.27, 0.05).applyAxisAngle(zAxis, roll).add(camera.position);
-      shoulderR.set(0.21, -0.27, 0.05).applyAxisAngle(zAxis, roll).add(camera.position);
+      shoulderL.set(-0.24, -0.25, 0.05).applyAxisAngle(zAxis, roll).add(camera.position);
+      shoulderR.set(0.24, -0.25, 0.05).applyAxisAngle(zAxis, roll).add(camera.position);
       gloves.setShoulders(shoulderL, shoulderR);
     }
   }
