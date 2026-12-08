@@ -9,7 +9,7 @@ const page = await browser.newPage({ viewport: { width: +w, height: +h } });
 const errs = [];
 page.on('pageerror', e => errs.push('PAGEERROR: ' + e.message));
 page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
-await page.goto('http://localhost:8765/' + path);
+await page.goto('http://localhost:' + (process.env.PORT || 8765) + '/' + path);
 await page.waitForFunction(() => window.__ready === true, null, { timeout: 60000 }).catch(() => errs.push('never became ready'));
 await page.waitForTimeout(+wait);
 await page.screenshot({ path: out });

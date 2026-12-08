@@ -2,17 +2,12 @@
 // end; every one that beats you is a goal for them.
 import * as THREE from 'three';
 import { BALL, GOAL, KEEPER } from './world.js';
+import { DIFFICULTY, planShot } from './shots.js';
+
+export { DIFFICULTY };
 
 export const SHOTS_PER_MATCH = 10;
 export const STREAK_FOR_GOAL = 3;
-
-// flight = seconds from boot to goal line (first..last shot range), corner = how often shots hunt the corners,
-// spin = how much they bend, reach = how close a glove must be (metres), guide = show where the ball is heading
-export const DIFFICULTY = {
-  easy:   { label: 'Easy',   flight: [0.98, 0.84], corner: 0.30, spin: 0.25, reach: 0.44, guide: true,  runUp: [1.9, 2.2], miss: 0.06 },
-  normal: { label: 'Normal', flight: [0.80, 0.66], corner: 0.60, spin: 0.60, reach: 0.34, guide: false, runUp: [1.6, 2.0], miss: 0.07 },
-  hard:   { label: 'Hard',   flight: [0.64, 0.52], corner: 0.85, spin: 1.00, reach: 0.28, guide: false, runUp: [1.3, 1.8], miss: 0.08 },
-};
 
 const rand = (a, b) => a + Math.random() * (b - a);
 
@@ -28,22 +23,6 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
     new THREE.RingGeometry(0.26, 0.30, 48),
     new THREE.MeshBasicMaterial({ color: 0xffd35c, transparent: true, opacity: 0.0, depthTest: false, side: THREE.DoubleSide }));
   guide.renderOrder = 10; guide.visible = false; scene.add(guide);
-
-  function planShot() {
-    const p = (shot - 1) / (SHOTS_PER_MATCH - 1);                       // shots get nastier as the match goes on
-    const time = THREE.MathUtils.lerp(diff.flight[0], diff.flight[1], p) * rand(0.96, 1.04);
-    const side = Math.random() < 0.5 ? -1 : 1;
-    const x = side * (Math.random() < diff.corner ? rand(2.3, 3.35) : rand(0.2, 2.3));
-    const r = Math.random();
-    const y = r < 0.45 ? rand(0.22, 0.75) : r < 0.65 ? rand(0.9, 1.5) : rand(1.6, 2.22);
-    const target = new THREE.Vector3(x, y, 0);
-    if (Math.random() < diff.miss) {                                      // now and then they get it wrong
-      if (Math.random() < 0.5) target.x = side * rand(GOAL.halfWidth - 0.02, GOAL.halfWidth + 0.7);
-      else target.y = rand(GOAL.height, GOAL.height + 0.6);
-    }
-    const spin = new THREE.Vector3(rand(-12, 12), rand(-70, 70) * diff.spin, 0);
-    return { target, time, spin, runUp: rand(diff.runUp[0], diff.runUp[1]) };
-  }
 
   function nextShot() {
     shot++;
@@ -86,7 +65,7 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
       ui.flash('GOAL', 'bad');
       audio.groan();
       hype = Math.max(hype, 0.55);
-      keeper.addShake(0.05);
+      keeper.addShake(0.015);
     }
     ui.setScore(score.you, score.them); ui.setStreak(streak);
     ui.setStatus('');
@@ -105,7 +84,7 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
     const side = tmp.x < keeper.centre.x - 0.05 ? 'left' : tmp.x > keeper.centre.x + 0.05 ? 'right' : 'both';
     gloves.impact(side, THREE.MathUtils.clamp(speed / 24, 0.3, 1));
     audio.glove(speed / 24);
-    keeper.addShake(0.035);
+    keeper.addShake(0.012);
     if (tmp.distanceTo(keeper.centre) < diff.reach * 0.5 && speed < 21) {
       held = true; ball.live = false;                                     // clean catch
       decide('catch');
@@ -130,7 +109,7 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
     prev.copy(ball.pos);
     const events = ball.update(dt);
     for (const e of events) {
-      if (e === 'post') { audio.post(); hitPost = true; keeper.addShake(0.02); }
+      if (e === 'post') { audio.post(); hitPost = true; keeper.addShake(0.008); }
       else if (e === 'bounce') audio.bounce();
       else if (e === 'net') { audio.net(); stadium.netHit(ball.pos.clone(), ball.vel.length()); if (state === 'flight') decide('goal'); }
     }
@@ -141,8 +120,8 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
       audio.whistle(); ui.setStatus('');
       state = 'whistle'; timer = rand(0.5, 1.3);
     } else if (state === 'whistle' && timer <= 0) {
-      plan = planShot();
-      taker.startRunUp({ duration: plan.runUp, aimX: plan.target.x / GOAL.halfWidth, aimY: plan.target.y / GOAL.height, power: 0.6 / plan.time, foot: 'right' });
+      plan = planShot({ difficulty: diff, shot, total: SHOTS_PER_MATCH });
+      taker.startRunUp({ duration: plan.runUp, aimX: plan.target.x / GOAL.halfWidth, aimY: plan.target.y / GOAL.height, power: 0.6 / plan.time, foot: 'right', ...(plan.runUpOptions || {}) });
       state = 'runup'; timer = plan.runUp;
     } else if (state === 'runup' && timer <= 0) {
       ball.launch(ball.solveLaunch(plan.target, plan.time, plan.spin), plan.spin);

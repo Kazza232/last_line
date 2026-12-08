@@ -68,19 +68,19 @@ export function createKeeper(camera, gloves, dom) {
     centre.x = smoothDamp(centre.x, target.x, vel, 'x', SMOOTH, MAX_SPEED, dt);
     centre.y = smoothDamp(centre.y, target.y, vel, 'y', SMOOTH, MAX_SPEED, dt);
 
-    // your body goes with your hands: the view slides most of the way across with the gloves,
-    // drops when you go low and wide, and rolls into the dive
+    // your body goes with your hands, but gently: the view drifts about half as far as the gloves,
+    // sinks a little when you go low and wide, and barely tilts, so the ball stays easy to follow
     const wide = Math.abs(centre.x) / R.maxX, low = 1 - THREE.MathUtils.clamp(centre.y / 1.4, 0, 1);
-    const wantX = centre.x * 0.72;
-    const wantY = KEEPER.eyeHeight + (centre.y - READY_Y) * 0.42 - wide * (0.10 + 0.30 * low);
-    camPos.x = smoothDamp(camPos.x, wantX, camVel, 'x', 0.11, 9, dt);
-    camPos.y = smoothDamp(camPos.y, Math.max(0.42, wantY), camVel, 'y', 0.11, 7, dt);
-    roll += ((-centre.x / R.maxX) * 0.17 - roll) * (1 - Math.exp(-dt / 0.14));
+    const wantX = centre.x * 0.5;
+    const wantY = KEEPER.eyeHeight + (centre.y - READY_Y) * 0.22 - wide * (0.06 + 0.22 * low);
+    camPos.x = smoothDamp(camPos.x, wantX, camVel, 'x', 0.24, 6, dt);
+    camPos.y = smoothDamp(camPos.y, Math.max(0.6, wantY), camVel, 'y', 0.24, 4, dt);
+    roll += ((-centre.x / R.maxX) * 0.05 - roll) * (1 - Math.exp(-dt / 0.3));
 
     shake *= Math.exp(-dt / 0.12);
     const breathe = Math.sin(time * 1.7) * 0.006;
     camera.position.set(camPos.x + (Math.random() - 0.5) * shake, camPos.y + breathe + (Math.random() - 0.5) * shake, camPos.z);
-    look.set(camPos.x * 0.8, 2.2 + (camPos.y - KEEPER.eyeHeight) * 0.5, -11);   // tilted up a touch so the crossbar stays in view
+    look.set(camPos.x * 0.9, 2.2 + (camPos.y - KEEPER.eyeHeight) * 0.6, -11);   // tilted up a touch so the crossbar stays in view
     camera.up.set(0, 1, 0);
     camera.lookAt(look);
     camera.rotateZ(roll);
