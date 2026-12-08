@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Taker run-up checks (dev tool)</title>
+<style>html,body{margin:0;background:#000;color:#9fb;font:12px monospace}#info{white-space:pre;padding:8px}</style>
+<div id="info">running...</div>
+<script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script>
+<script type="module">
+/* Dev tool for src/taker.js: runs every run-up style, both feet, several durations and aims without drawing
+   anything, and prints numbers that must hold:
+     strike      the state turns 'strike' at duration - 0.3 and 'follow' at duration (frame-accurate)
+     toe-ball    distance from the kicking foot's toe to the ball's centre at the strike instant (same for every style)
+     drift       the furthest a planted foot slides while it is pinned (should be millimetres)
+     vmax amax   peak speed and acceleration of the root before the push-off (sanity: human numbers)
+     wait        how long he stays on his mark after the whistle
+     tell        approach heading at the push-off, in degrees, for the aim given (its sign must never flip with disguise)
+   usage: node tools/shot.mjs "tools/taker_check.html" /tmp/out.png   (the table is echoed to the terminal) */
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { PITCH, BALL } from '../src/world.js';
+import { createTaker } from '../src/taker.js';
+import { SQUAD } from '../src/shots.js';
+
+const scene = new THREE.Scene();
+const tk = await createTaker({ THREE, scene, gltfLoader: new GLTFLoader(), assets: '../assets/', query: new URLSearchParams() });
+scene.add(tk.group);
+const ballP = new THREE.Vector3(0, BALL.radius, PITCH.spotZ), dt = 1 / 120;
+const rows = [['taker', 'style', 'foot', 'dur', 'aim', 'disg', 'strike', 'toe-ball', 'drift mm', 'vmax', 'amax', 'wait', 'tell deg', 'steps']];
+let fails = 0;
+const cases = [];
+for (const who of SQUAD) for (const style of ['normal', 'stutter', 'walk', 'sprint']) {
+  if (style !== 'normal' && style !== who.run.style) continue;
+  const base = { normal: who.run.style === 'sprint' ? 1.75 : 1.3, stutter: 1.9, walk: 2.4, sprint: 1.75 }[style];
+  for (const dur of [base, base + 0.35, base + 0.8]) for (const [ax, dg] of [[-0.8, 0], [0.8, 0], [0.8, 1], [-0.8, 1]]) cases.push({ who, style, dur, ax, dg });
+}
+for (const c of cases) {
+  tk.setTaker(c.who); tk.reset();
+  for (let i = 0; i < 30; i++) tk.update(dt);
+  tk.startRunUp({ duration: c.dur, aimX: c.ax, aimY: 0.4, power: 0.7, foot: c.who.foot, style: c.style, disguise: c.dg });
+  const info = tk.getInfo(), plan = info.plan, K = c.who.foot === 'left' ? 'L' : 'R';
+  let tStrike = null, tFollow = null, toeBall = null, drift = 0, vmax = 0, amax = 0, pv = 0, bad = false;
+  const pin = { L: null, R: null };
+  const n = Math.round((c.dur + 0.6) / dt);
+  for (let i = 1; i <= n; i++) {
+    tk.update(dt); const t = i * dt, st = tk.getState();
+    if (st === 'strike' && tStrike === null) tStrike = t;
+    if (st === 'follow' && tFollow === null) tFollow = t;
+    const f = tk.getInfo().feet;
+    for (const s of ['L', 'R']) {
+      if (f[s].lock) { if (!pin[s]) pin[s] = f[s].toe.clone(); else drift = Math.max(drift, Math.hypot(f[s].toe.x - pin[s].x, f[s].toe.z - pin[s].z)); } else pin[s] = null;
+      if (!isFinite(f[s].toe.x + f[s].toe.y + f[s].toe.z)) bad = true;
+    }
+    if (Math.abs(t - c.dur) < dt / 2) toeBall = f[K].toe.distanceTo(ballP);
+    if (t < c.dur - 0.45) {
+      const v = Math.hypot(plan.rx(t) - plan.rx(t - dt), plan.rz(t) - plan.rz(t - dt)) / dt;
+      vmax = Math.max(vmax, v); if (i > 1) amax = Math.max(amax, Math.abs(v - pv) / dt); pv = v;
+    }
+  }
+  const tell = Math.atan2(plan.rx(c.dur - 0.14) - plan.rx(c.dur - 0.2), plan.rz(c.dur - 0.14) - plan.rz(c.dur - 0.2)) * 180 / Math.PI;
+  const okT = Math.abs(tStrike - (c.dur - 0.3)) <= dt * 1.01 && Math.abs(tFollow - c.dur) <= dt * 1.01;
+  const ok = okT && !bad && toeBall < 0.16 && drift < 0.02;
+  if (!ok) fails++;
+  rows.push([c.who.number + ' ' + c.who.name, c.style, c.who.foot, c.dur.toFixed(2), c.ax.toFixed(1), String(c.dg), okT ? 'on time' : 'LATE ' + tStrike + '/' + tFollow, toeBall.toFixed(3),
+    (drift * 1000).toFixed(1), vmax.toFixed(1), amax.toFixed(0), plan.tGo.toFixed(2), tell.toFixed(1), String(plan.nSteps), ok ? '' : '<-- CHECK']);
+}
+const w = rows[0].map((_, i) => Math.max(...rows.map(r => (r[i] || '').length)));
+const text = rows.map(r => r.map((s, i) => s.padEnd(w[i] || 0)).join('  ')).join('\n') + '\n' + cases.length + ' cases, ' + fails + ' to check';
+document.getElementById('info').textContent = text;
+window.__ready = true;
+</script>

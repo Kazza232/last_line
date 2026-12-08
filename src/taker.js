@@ -10,6 +10,22 @@
 // Conventions inside this file: the model faces +Z at yaw 0 (toward the keeper), its left is +X.
 // All bones of this rig have an identity rest rotation, so a bone's local axes are the model's axes.
 // Plans are authored for a right-footed taker and mirrored in X for a left-footed one.
+//
+// Contract (what the game relies on):
+//   group, update(dt), reset({ foot }?), react('goal' | 'saved'), getState() -> 'ready' | 'runup' | 'strike' | 'follow' | 'react'
+//   setTaker(profile)   who is up next: { number, name, foot, look: { skin, hair, boots }, build: { height, girth },
+//                       run: { style, mark }, celebrate: { pace, dir } }, all optional. Repaints him, sizes him, and stands
+//                       him on his own mark (mirrored for a left-footer). Call it before reset() while he is out of shot.
+//   getTaker()          the profile last set (null before the first)
+//   startRunUp({ duration, aimX, aimY, power, foot, style, disguise })
+//                       the boot meets the ball exactly `duration` seconds later (at least 1 s), whatever the style:
+//                       'normal'   accelerating run from the mark
+//                       'stutter'  jogs in, all but stops half a second before the last strides, then bursts
+//                       'walk'     strolls most of the way and explodes over the last strides
+//                       'sprint'   a long, straight, fast run (the taker's mark is far back)
+//                       A style only changes the TIMING of the approach. `disguise` (0..1) flattens the approach angle
+//                       toward neutral so it gives less away; it never points the other way. The plant foot, the hips
+//                       and the swing always tell the truth about the side.
 
 import { PITCH, BALL, KITS, GOAL } from './world.js';
 
@@ -63,7 +79,15 @@ const TOE = [0, -0.0873, 0.1071];      // foot bone -> ball of the foot (toe bas
 const TOE_LEN = 0.0928;
 const HEEL = [0, -0.0873, -0.055];
 const STAND_TOE = [0.24, 0.065];       // idle pose: toe-base offset from the root (lateral, forward)
-const MARK = [1.6, -3.2];              // start mark relative to the ball (right-footer: to the keeper's right)
+// start marks relative to the ball (right-footer: to the keeper's right), by the taker's habitual run-up
+const MARKS = { normal: [1.6, -3.2], stutter: [1.7, -3.6], walk: [1.75, -3.9], sprint: [1.7, -5.4] };
+// Run-up speed shapes over u = 0..1 (first step .. push-off): speed = dip(t) * (pushOffSpeed * g(u) + c * h(u)),
+// where c is solved so the distance comes out right. cMin keeps the pace from sagging (he waits on his mark instead).
+const RUN_STYLES = {
+  stutter: { g: u => 0.55 * smooth(0, 0.35, u) + 0.45 * smooth(0.75, 1, u), h: u => smooth(0, 0.2, u) * (1 - smooth(0.3, 0.65, u)), cMin: 0, dip: 0.9 },
+  walk: { g: u => smooth(0.68, 1, u), h: u => smooth(0, 0.15, u) * (1 - smooth(0.7, 0.98, u)), cMin: 1.0, dip: 0 },
+  sprint: { g: u => smooth(0, 0.45, u), h: u => smooth(0.05, 0.5, u) * (1 - smooth(0.6, 1, u)), cMin: 0.6, dip: 0 },
+};
 
 export async function createTaker(ctx) {
   const THREE = ctx.THREE;
@@ -101,6 +125,7 @@ export async function createTaker(ctx) {
   model.traverse(o => { if (o.isSkinnedMesh) meshes.push(o); });
   const skeleton = meshes[0].skeleton;
   const bi = name => skeleton.bones.indexOf(bone[name]);
+  const numberCache = {};
   const body = buildBody();
   model.add(body);
   for (const m of meshes) { m.parent.remove(m); m.geometry.dispose(); }
@@ -256,12 +281,15 @@ export async function createTaker(ctx) {
     return mesh;
   }
   function numberTexture(txt) {
+    return numberCache[txt] || (numberCache[txt] = drawNumber(txt));
+  }
+  function drawNumber(txt) {
     if (typeof document === 'undefined') return new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
     const c = document.createElement('canvas'); c.width = c.height = 128;
     const g = c.getContext('2d');
     g.fillStyle = '#000'; g.fillRect(0, 0, 128, 128);
     g.fillStyle = '#fff'; g.font = '900 122px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText(txt, 64, 72);
+    g.fillText(txt, 64, 72, 120);
     const t = new THREE.CanvasTexture(c); t.anisotropy = 4; t.generateMipmaps = true;
     return t;
   }
@@ -288,6 +316,8 @@ export async function createTaker(ctx) {
   // ------------------------------------------------------------------ runtime state
   const ballX = 0, ballZ = PITCH.spotZ;
   let hand = 1;                 // +1 right-footed, -1 left-footed
+  let who = null;               // the current taker's profile (see setTaker)
+  let mark = MARKS.normal;      // where he stands before the whistle (right-footer plan space)
   let plan = null, time = 0, clock = 0, state = 'ready';
   let strikeT = Infinity, reactAt = -1, pendingReact = null;
   let fadeT = 1e9, fadeDur = 0.3, fadeInit = false;
@@ -331,10 +361,10 @@ export async function createTaker(ctx) {
     return { L: [rx + l[0] * STAND_TOE[0] + f[0] * STAND_TOE[1], rz + l[1] * STAND_TOE[0] + f[1] * STAND_TOE[1]],
              R: [rx - l[0] * STAND_TOE[0] + f[0] * STAND_TOE[1], rz - l[1] * STAND_TOE[0] + f[1] * STAND_TOE[1]] };
   }
-  const markYaw0 = Math.atan2(-MARK[0] + 0.25, -MARK[1] - 0.45);   // at the mark he squares up to the ball, not the goal
+  const markYaw = () => Math.atan2(-mark[0] + 0.25, -mark[1] - 0.45);   // at the mark he squares up to the ball, not the goal
 
   function readyPlan() {
-    const m = toWorld2(MARK), yaw = hand * markYaw0, st = standToes(m[0], m[1], yaw);
+    const m = toWorld2(mark), yaw = hand * markYaw(), st = standToes(m[0], m[1], yaw);
     const seed = Math.random() * 10;
     return {
       kind: 'ready', rx: () => m[0], rz: () => m[1], yaw: () => yaw, psi: () => 0, wRun: () => 0, wIdle: () => 1,
@@ -355,7 +385,8 @@ export async function createTaker(ctx) {
   function kickPlan(o) {
     const T = Math.max(1.0, o.duration), a = clamp(hand * o.aimX, -1, 1), ay = clamp(o.aimY, 0, 1), pw = clamp(o.power, 0, 1);
     const thS = Math.atan2(a * GOAL.halfWidth * 0.9, -PITCH.spotZ);    // where the shot goes
-    const thA = -(22 + 8 * a) * D2R;                                    // final approach heading: wider for the cross-body side
+    const aTell = a * (1 - 0.7 * clamp(o.disguise || 0, 0, 1));        // a disguised approach gives less away (never the wrong way)
+    const thA = -(22 + 8 * aTell) * D2R;                                // final approach heading: wider for the cross-body side
     const thK = thS + 0.25 * (thA - thS);                               // swing direction of the foot
     const thP = thS + 0.35 * (thA - thS);                               // plant foot points (nearly) at the target
     const thF = thS + 0.45 * (thA - thS);                               // direction the body carries on in
@@ -373,7 +404,7 @@ export async function createTaker(ctx) {
     const yawEnd = Math.atan2(target[0] - R4[0], target[1] - R4[1]);
 
     // run-up path: from the mark, arcing onto the final approach heading
-    const M = MARK, dx = Rtd[0] - M[0], dz = Rtd[1] - M[1], Lc = Math.hypot(dx, dz);
+    const M = mark, dx = Rtd[0] - M[0], dz = Rtd[1] - M[1], Lc = Math.hypot(dx, dz);
     const t0 = [dx, dz], t1 = [Math.sin(thA) * Lc, Math.cos(thA) * Lc];
     const NS = 64, px = [], pz = [], ps = [0];
     for (let i = 0; i <= NS; i++) {
@@ -391,14 +422,45 @@ export async function createTaker(ctx) {
 
     // speed profile of the run-up proper: from rest at tGo to v1 at the push-off footfall
     const tPC = T - 0.42, lastRun = 1.10, v1s = lastRun / 0.30, S1 = S - lastRun;
-    let tGo = clamp(0.25 * (T - 1.1), 0.04, 0.6);
-    if (v1s * (tPC - tGo) / S1 > 3) tGo = tPC - 3 * S1 / v1s;
-    const Dp = tPC - tGo, pp = v1s * Dp / S1;
-    const sPre = t => {
-      const u = clamp((t - tGo) / Dp, 0, 1);
-      if (pp >= 2) return S1 * ((3 - pp) * u * u + (pp - 2) * u * u * u);
-      const qq = 1 / (pp - 1); return v1s * Dp * (u + (Math.pow(1 - u, qq + 1) - 1) / (qq + 1));
-    };
+    let tGo = clamp(0.25 * (T - 1.1), 0.04, 0.6), sPre;
+    // (a plain run-up from a mark too far back to reach in time borrows the sprint's shape)
+    const shape = RUN_STYLES[o.style] || (v1s * (tPC - tGo) / S1 < 1.15 ? RUN_STYLES.sprint : null);
+    if (!shape) {
+      if (v1s * (tPC - tGo) / S1 > 3) tGo = tPC - 3 * S1 / v1s;
+      const Dp = tPC - tGo, pp = v1s * Dp / S1;
+      sPre = t => {
+        const u = clamp((t - tGo) / Dp, 0, 1);
+        if (pp >= 2) return S1 * ((3 - pp) * u * u + (pp - 2) * u * u * u);
+        const qq = 1 / (pp - 1); return v1s * Dp * (u + (Math.pow(1 - u, qq + 1) - 1) / (qq + 1));
+      };
+    } else {
+      // a styled run-up: the speed shape is integrated numerically; the push-off instant and speed stay where they are
+      const NP = 120, dipT = tPC - 0.5;
+      const build = go => {
+        const D = tPC - go, dip = shape.dip * smooth(0.75, 1.05, D), va = [], vb = [];
+        let A = 0, Bq = 0;
+        for (let i = 0; i <= NP; i++) {
+          const u = i / NP, t = go + D * u, e = (t - dipT) / 0.14, d = 1 - dip * Math.exp(-e * e);
+          va.push(v1s * shape.g(u) * d); vb.push(shape.h(u) * d);
+          if (i) { A += (va[i] + va[i - 1]) * 0.5 * D / NP; Bq += (vb[i] + vb[i - 1]) * 0.5 * D / NP; }
+        }
+        return { D, va, vb, c: (S1 - A) / Bq };
+      };
+      let pr = build(tGo);
+      if (pr.c < shape.cMin) {                               // too much time for the distance: wait on the mark a little longer
+        let lo = tGo, hi = tPC - 0.3;
+        for (let k = 0; k < 20; k++) { const mid = (lo + hi) / 2; if (build(mid).c < shape.cMin) lo = mid; else hi = mid; }
+        tGo = hi; pr = build(tGo);
+      }
+      const ts = [], ss = [0];
+      for (let i = 0; i <= NP; i++) {
+        ts.push(tGo + pr.D * i / NP);
+        if (i) ss.push(ss[i - 1] + Math.max(0.02, (pr.va[i] + pr.va[i - 1]) * 0.5 + pr.c * (pr.vb[i] + pr.vb[i - 1]) * 0.5) * pr.D / NP);
+      }
+      const k = S1 / ss[NP], f = curve(ts, ss.map(v => v * k), 0, v1s);
+      sPre = t => f(t);
+    }
+    const Dp = tPC - tGo;
     const vPre = t => (sPre(t + 0.005) - sPre(t - 0.005)) / 0.01;
     const pPC = path(S1), pMid = path(S - 0.55), tanPC = fwd(pathYaw(S1));
     const kt = [tPC, T - 0.27, T - 0.12, T, T + 0.14, T + 0.30, T + 0.62, T + 1.0, T + 1.4, T + 2.4];
@@ -407,7 +469,7 @@ export async function createTaker(ctx) {
     const rx0 = t => (t < tPC ? path(sPre(t))[0] : sx(t)), rz0 = t => (t < tPC ? path(sPre(t))[1] : sz(t));
     const yawPost = curve([tPC, T - 0.14, T, T + 0.14, T + 0.36, T + 0.9, T + 1.4, T + 2.4],
       [pathYaw(S1), thA, lerp(thA, thF, 0.35), lerp(thA, thF, 0.75), thF, lerp(thF, yawEnd, 0.6), yawEnd, yawEnd]);
-    const yawStart = markYaw0;
+    const yawStart = markYaw();
     const yaw0 = t => (t < tPC ? lerp(yawStart, pathYaw(sPre(t)), smooth(tGo, tGo + 0.45, t)) : yawPost(t));
 
     // gait phase: S-foot lands on integers, K-foot on halves; the plant is psi = 0
@@ -415,7 +477,7 @@ export async function createTaker(ctx) {
     const NT = 80, pt = [], pv = [0];
     for (let i = 0; i <= NT; i++) { pt.push(tGo + Dp * i / NT); if (i) { const v = vPre((pt[i] + pt[i - 1]) / 2); pv.push(pv[i - 1] + (v / (2 * stepLen(v))) * Dp / NT); } }
     const nat = pv[NT], lead0 = 0.3;
-    const nHalf = clamp(Math.ceil((nat - lead0) / 0.5 - 0.25), 1, 4);
+    const nHalf = clamp(Math.ceil((nat - lead0) / 0.5 - 0.25), 1, shape ? 12 : 4);
     const total = lead0 + 0.5 * nHalf, psi0 = -0.5 - total;
     const psiPre = curve(pt, pv.map(v => psi0 + v / nat * total));
     const ratePC = (pv[NT] - pv[NT - 1]) / (Dp / NT) / nat * total;
@@ -459,6 +521,7 @@ export async function createTaker(ctx) {
 
     // kicking-leg keys in the kick frame (along the swing, toward the standing side, height) for the ANKLE
     const reach = 0.82 + 0.18 * pw, lift = 0.85 + 0.15 * pw + 0.0;
+    const soft = 1 - smooth(0.2, 0.5, pw), sb = 1 - 0.3 * soft, sf = 1 - 0.5 * soft;   // a dinked chip: short backswing, the foot stops under the ball
     const push = KK[KK.length - 3];
     const fK = fwd(thK), lK = lft(thK);
     const pushAnk = [push.x - fwd(push.yaw)[0] * 0.02, push.z - fwd(push.yaw)[1] * 0.02];
@@ -470,14 +533,14 @@ export async function createTaker(ctx) {
       // t,        along,                 lateral,         height,                    foot pitch, toe curl
       [T - 0.275, pAl,                    pLa,             0.16,                       35, 0],
       [T - 0.20,  lerp(pAl, -1.05, 0.45), lerp(pLa, back, 0.5), 0.38 * lift,           62, 0],
-      [T - 0.12,  -1.0 * reach,           back,            0.64 * lift,                80, 0],
+      [T - 0.12,  -1.0 * reach * sb,      back,            0.64 * lift * sb,           80, 0],
       [T - 0.06,  -0.78,                  lerp(back, -0.012, 0.4), 0.52,               72, 0],
       [T - 0.03,  -0.56,                  lerp(back, -0.012, 0.72), 0.34,              56, 8],
       [T,         -0.155,                 -0.012,          0.198 - 0.012 * ay,         38, 22],
       [T + 0.04,  0.42,                   0.03 + cross * 0.3, 0.31 + 0.05 * ay,        36, 15],
-      [T + 0.10,  0.84 * reach + 0.08,    cross * 0.8,     (0.60 + 0.16 * ay) * lift,  28, 5],
-      [T + 0.16,  1.04,                   cross,           (0.74 + 0.14 * ay) * lift,  18, 0],
-      [T + 0.23,  1.0,                    cross * 0.6,     0.42,                       10, 0],
+      [T + 0.10,  0.84 * reach * sb + 0.08, cross * 0.8,   (0.60 + 0.16 * ay) * lift * sf, 28, 5],
+      [T + 0.16,  1.04 * sb,              cross,           (0.74 + 0.14 * ay) * lift * sf, 18, 0],
+      [T + 0.23,  lerp(1.0, 0.86, soft),  cross * 0.6,     lerp(0.42, 0.3, soft),      10, 0],
       [T + 0.30,  0.88,                   -0.03,           0.10,                       0, 0],
     ]);
     // pelvis: height, pitch (+ forward), yaw relative to the root (+ = kicking hip forward), roll (+ = kicking hip up)
@@ -647,9 +710,10 @@ export async function createTaker(ctx) {
   const HANG = [0.07, -0.52, 0.04, 0.6, 0, -1];
 
   function goalPlan() {
-    const side = hand;                                   // wheels away toward his standing-foot side
+    const cel = (who && who.celebrate) || {}, pace = clamp(cel.pace || 1, 0.7, 1.2);
+    const side = hand * (cel.dir < 0 ? -1 : 1);          // wheels away toward his standing-foot side (or his own favourite way)
     const v0 = currentSpeed();
-    const v = curve([0, 0.35, 0.9, 1.6, 2.9, 3.9, 4.7, 5.1], [v0, Math.max(1.2, v0 * 0.8), 2.5, 3.5, 3.4, 1.9, 0.5, 0]);
+    const v = curve([0, 0.35, 0.9, 1.6, 2.9, 3.9, 4.7, 5.1], [v0, Math.max(1.2, v0 * 0.8), 2.5 * pace, 3.5 * pace, 3.4 * pace, 1.9 * pace, 0.5, 0]);
     const turnK = curve([0, 0.45, 0.85, 2.05, 2.5, 6], [0, 0, 1.3, 1.3, 0, 0]);
     const aK = armKeys([    // kicking-side arm: up, then the pump, then out wide, up again at the end
       [0, ...HANG], [0.32, 0.20, 0.46, 0.10, 0.8, 0, -0.6], [0.6, 0.16, 0.50, 0.04, 0.8, 0, -0.6],
@@ -942,10 +1006,26 @@ export async function createTaker(ctx) {
     setPlan(readyPlan, 0);
     state = 'ready'; strikeT = Infinity; pendingReact = null; reactAt = -1;
   }
+  /* Who is stepping up. Cheap: recolours the shared material, swaps the number texture, rescales the model. */
+  function setTaker(profile) {
+    who = profile || null;
+    const p = who || {}, look = p.look || {}, build = p.build || {}, kit = body.userData.kit;
+    kit.uSkin.value.set(look.skin ?? KITS.away.skin ?? 0xc68e6a);
+    kit.uHair.value.set(look.hair ?? 0x17110c);
+    kit.uBoots.value.set(look.boots ?? KITS.away.boots ?? 0x15171c);
+    kit.uNumber.value = numberTexture(String(p.number ?? 9));
+    const girth = clamp(build.girth ?? 1, 0.9, 1.1);
+    model.scale.set(girth, clamp(build.height ?? 1, 0.9, 1.1), girth);
+    hand = p.foot === 'left' ? -1 : 1;
+    const run = p.run || {};
+    mark = run.mark || MARKS[run.style] || MARKS.normal;
+    if (plan && plan.kind === 'ready') reset();          // already waiting: move to his own mark
+  }
   function startRunUp(o = {}) {
-    const h = o.foot === 'left' ? -1 : 1;
-    if (h !== hand || !plan || plan.kind !== 'ready') { hand = h; footState.L.has = footState.R.has = false; setPlan(readyPlan, 0); }
-    setPlan(() => kickPlan({ duration: o.duration ?? 1.7, aimX: o.aimX ?? 0, aimY: o.aimY ?? 0.3, power: o.power ?? 0.7 }), 0.3);
+    const h = o.foot ? (o.foot === 'left' ? -1 : 1) : who ? hand : 1;
+    if (o.mark) mark = o.mark;                           // (a mark that differs from where he is standing makes him jump there)
+    if (h !== hand || o.mark || !plan || plan.kind !== 'ready') { hand = h; footState.L.has = footState.R.has = false; setPlan(readyPlan, 0); }
+    setPlan(() => kickPlan({ duration: o.duration ?? 1.7, aimX: o.aimX ?? 0, aimY: o.aimY ?? 0.3, power: o.power ?? 0.7, style: o.style, disguise: o.disguise }), 0.3);
     strikeT = plan.T; state = 'runup'; pendingReact = null; reactAt = -1;
   }
   function react(kind) {
@@ -963,8 +1043,9 @@ export async function createTaker(ctx) {
   }
 
   const api = {
-    group, update, reset, startRunUp, react,
+    group, update, reset, startRunUp, react, setTaker,
     getState: () => state,
+    getTaker: () => who,
     // extras (not part of the contract, handy for the integrator and for tests)
     getTimeToStrike: () => (plan && plan.kind === 'kick' ? strikeT - time : Infinity),   // seconds until contact (negative after)
     getHeadPosition: (out = new V3()) => bone.Head.getWorldPosition(out),               // needs the scene's matrices up to date
