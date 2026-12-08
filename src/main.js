@@ -1,7 +1,6 @@
 // Boot: renderer, post-processing, loading the parts, the frame loop and the screens.
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { createGltfLoader, loadEnvironment } from './assets.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -98,16 +97,14 @@ function fallbackGloves() {
 }
 
 /* ---------- load ---------- */
-const ctx = { THREE, renderer, scene, camera, gltfLoader: new GLTFLoader(), textureLoader: new THREE.TextureLoader(), assets: './assets/' };
+const ctx = { THREE, renderer, scene, camera, gltfLoader: createGltfLoader(), textureLoader: new THREE.TextureLoader(), assets: './assets/' };
 async function loadPart(file, fn, fallback, label) {
   $('load-what').textContent = label;
   try { const mod = await import('./' + file); return await mod[fn](ctx); }
   catch (err) { console.warn('Using a stand-in for ' + file + ':', err); return fallback(); }
 }
 
-const env = await new RGBELoader().loadAsync(ctx.assets + 'env/night.hdr');
-env.mapping = THREE.EquirectangularReflectionMapping;
-scene.environment = env; scene.environmentIntensity = 0.6;
+scene.environment = await loadEnvironment(ctx.assets + 'env/night.hdr'); scene.environmentIntensity = 0.6;
 
 const stadium = await loadPart('stadium.js', 'createStadium', fallbackStadium, 'Building the stadium');
 const taker = await loadPart('taker.js', 'createTaker', fallbackTaker, 'Warming up the taker');
