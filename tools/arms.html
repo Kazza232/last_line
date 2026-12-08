@@ -1,0 +1,107 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Keeper arms and body (dev tool)</title>
+<style>html,body{margin:0;height:100%;background:#000;color:#9fb;font:12px monospace;overflow:hidden}canvas{display:block}#info{position:fixed;left:6px;top:6px;white-space:pre;text-shadow:0 0 3px #000}</style>
+<div id="info"></div>
+<script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script>
+<script type="module">
+/* Dev tool: the keeper's gloves, arms and body driven by the real keeper.js + pose.js, on a plain
+   lit pitch with a goal frame, from the game camera or from anywhere else.
+   Query:
+     x=1.5&y=2.0          where the middle of the hands is held (metres; default the ready spot)
+     poses=0:1.25|3.5:2.6:a|0:2.6:hit   several poses in one picture, as a grid (cols=3 wide); flags a, hit as below, t=0.1 per pose
+     from=0,1.25          start the hands here and let them travel to x,y for t seconds (default: from ready, settled)
+     t=1.5                seconds of simulation at x,y before the picture (fixed 1/60 steps; default 3)
+     a=1                  a ball is arriving (hands close for it);  speed=25 says how fast it is
+     hit=1                fire an impact on both hands just before the picture;  hitT=0.05 seconds after it
+     cam=x,y,z&look=x,y,z free camera (default: the game's own camera, which keeper.js moves); rel=1 makes both relative to the hands
+     fov=72
+     pr=1                 pixel ratio
+   Served from the repo root:  tools/arms.html?x=3.5&y=2.6 */
+import * as THREE from 'three';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { GOAL, KEEPER } from '../src/world.js';
+import { createGloves } from '../src/gloves.js';
+import { createKeeper } from '../src/keeper.js';
+
+const Q = new URLSearchParams(location.search);
+const num = (k, d) => Q.get(k) === null ? d : +Q.get(k);
+const vec = s => new THREE.Vector3(...s.split(',').map(Number));
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(num('pr', 1));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x10141c);
+const env = await new RGBELoader().loadAsync('../assets/env/night.hdr');
+env.mapping = THREE.EquirectangularReflectionMapping;
+scene.environment = env; scene.environmentIntensity = 0.6;
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0x2f7d3c, roughness: 0.95 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+for (const x of [-30, 30]) {
+  const l = new THREE.DirectionalLight(0xf2f6ff, 2.2); l.position.set(x, 38, -24); l.target.position.set(0, 0, -2);
+  l.castShadow = true; l.shadow.mapSize.set(2048, 2048);
+  Object.assign(l.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: 1, far: 120 });
+  scene.add(l, l.target);
+}
+scene.add(new THREE.HemisphereLight(0x8fa4c8, 0x1d3a22, 0.35));
+// goal frame, for scale
+const white = new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.5 });
+for (const x of [-GOAL.halfWidth, GOAL.halfWidth]) {
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(GOAL.postRadius, GOAL.postRadius, GOAL.height, 12), white);
+  post.position.set(x, GOAL.height / 2, 0); scene.add(post);
+}
+const bar = new THREE.Mesh(new THREE.CylinderGeometry(GOAL.postRadius, GOAL.postRadius, GOAL.halfWidth * 2, 12), white);
+bar.rotation.z = Math.PI / 2; bar.position.set(0, GOAL.height + GOAL.postRadius, 0); scene.add(bar);
+
+const gameCam = new THREE.PerspectiveCamera(num('fov', 72), innerWidth / innerHeight, 0.05, 600);
+const gloves = await createGloves({ THREE, renderer, scene, camera: gameCam });
+scene.add(gloves.group);
+const keeper = createKeeper(gameCam, gloves, renderer.domElement);
+keeper.setEnabled(true);
+
+// one picture of one pose, into a rectangle of the canvas
+function shoot(spec, rect) {
+  const goal = { x: spec.x, y: spec.y }, info = { arriving: false, speed: spec.speed };
+  let target = spec.from ? { x: spec.from[0], y: spec.from[1] } : { x: 0, y: 1.25 };
+  keeper.setAuto(() => target);
+  const step = dt => { keeper.update(dt, info); gloves.update(dt); };
+  for (let i = 0; i < 120; i++) step(1 / 60);                         // back to where it starts from
+  target = goal; info.arriving = !!spec.a;
+  for (let t = 0; t < spec.t; t += 1 / 60) step(1 / 60);
+  if (spec.hit) { gloves.impact('both', spec.hit); for (let t = 0; t < spec.hitT; t += 1 / 240) step(1 / 240); }
+  let camera = gameCam;
+  if (spec.cam) {
+    camera = new THREE.PerspectiveCamera(num('fov', 50), 1, 0.05, 600);
+    // cam and look are relative to the middle of the hands when rel=1
+    const base = num('rel', 0) ? new THREE.Vector3(keeper.centre.x, keeper.centre.y, 0) : new THREE.Vector3();
+    camera.position.copy(vec(spec.cam)).add(base);
+    camera.lookAt(spec.look ? vec(spec.look).add(base) : new THREE.Vector3(keeper.centre.x, keeper.centre.y - 0.4, 0));
+  }
+  camera.aspect = rect.w / rect.h; camera.updateProjectionMatrix();
+  renderer.setViewport(rect.x, rect.y, rect.w, rect.h); renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
+  renderer.render(scene, camera);
+  const elbow = a => { const u = a.shoulder.clone().sub(a.elbow), f = a.wrist.clone().sub(a.elbow); return Math.round(u.angleTo(f) * 180 / Math.PI) + ' deg, reach ' + a.shoulder.distanceTo(a.wrist).toFixed(3) + ' of ' + a.len[a.len.length - 1].toFixed(3); };
+  return 'hands ' + keeper.centre.x.toFixed(2) + ', ' + keeper.centre.y.toFixed(2)
+    + '   L ' + keeper.hand.left.toArray().map(v => v.toFixed(2)) + '   R ' + keeper.hand.right.toArray().map(v => v.toFixed(2))
+    + '   elbows L ' + elbow(gloves.debug.arms.left) + '  R ' + elbow(gloves.debug.arms.right);
+}
+
+const common = { cam: Q.get('cam'), look: Q.get('look'), a: num('a', 0), speed: Q.get('speed') === null ? undefined : num('speed', 20), hit: num('hit', 0), hitT: num('hitT', 0.04),
+  from: Q.get('from') ? Q.get('from').split(',').map(Number) : null, t: num('t', Q.get('from') ? 0.25 : 3) };
+const specs = Q.get('poses')
+  ? Q.get('poses').split('|').map(p => { const [x, y, ...f] = p.split(':'); const t = f.find(k => k.startsWith('t=')); return { ...common, x: +x, y: +y, a: f.includes('a') || common.a, hit: f.includes('hit') ? 1 : common.hit, t: t ? +t.slice(2) : common.t }; })
+  : [{ ...common, x: num('x', 0), y: num('y', 1.25) }];
+const cols = Math.min(specs.length, num('cols', 3)), rows = Math.ceil(specs.length / cols), cw = Math.floor(innerWidth / cols), ch = Math.floor(innerHeight / rows);
+renderer.setScissorTest(true);
+renderer.shadowMap.autoUpdate = true;
+const lines = specs.map((spec, i) => shoot(spec, { x: (i % cols) * cw, y: innerHeight - (Math.floor(i / cols) + 1) * ch, w: cw, h: ch }));
+document.getElementById('info').textContent = specs.length > 1 ? (num('quiet', 0) ? '' : lines.join('\n')) : lines[0] + '   draw calls ' + renderer.info.render.calls + '  tris ' + renderer.info.render.triangles;
+requestAnimationFrame(() => requestAnimationFrame(() => { window.__ready = true; }));
+</script>
