@@ -29,7 +29,9 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
     shot++;
     held = false; touched = false; hitPost = false; plan = null; predicted = null; guide.visible = false;
     ball.placeOnSpot();
-    if (taker.setTaker) taker.setTaker(takerFor({ shot, total: SHOTS_PER_MATCH }));   // who is up: his look, foot and mark
+    const profile = takerFor({ shot, total: SHOTS_PER_MATCH });
+    if (taker.setTaker) taker.setTaker(profile);
+    ui.setTaker(profile.label, shot > SHOTS_PER_MATCH / 2 ? 'Second penalty' : 'First penalty');   // who is up: his look, foot and mark
     taker.reset();
     keeper.setEnabled(true);
     ui.setShot(shot, SHOTS_PER_MATCH); ui.setStreak(streak); ui.setScore(score.you, score.them);

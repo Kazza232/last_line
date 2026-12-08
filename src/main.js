@@ -21,6 +21,7 @@ const ui = {
   setShot(n, total) { $('shot').textContent = 'Penalty ' + n + ' of ' + total; },
   setStreak(k) { [...$('streak').children].forEach((el, i) => el.classList.toggle('on', i < k)); },
   setStatus(text) { $('status').textContent = text; },
+  setTaker(label, note) { $('taker-name').textContent = label; $('taker-note').textContent = note || ''; },
   fade(on) { $('fade').classList.toggle('on', on); },
   /** Where your gloves are in the goal mouth, as fractions (0..1 across, 0..1 up). */
   setRadar(fx, fy) { $('radar-dot').style.transform = 'translate(' + (fx * 132 - 6).toFixed(1) + 'px,' + ((1 - fy) * 44 - 6).toFixed(1) + 'px)'; },

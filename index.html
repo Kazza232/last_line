@@ -54,6 +54,10 @@
   .bug .team i{width:5px;height:20px;border-radius:2px;display:block}
   .bug .num{min-width:38px;display:grid;place-items:center;background:#f2f5fb;color:#0b0f1a;font-size:24px;font-variant-numeric:tabular-nums}
   .bug .meta{display:flex;flex-direction:column;justify-content:center;padding:4px 12px;background:rgba(9,13,24,.9);font-size:13px;font-weight:600;color:var(--muted);letter-spacing:.1em;text-transform:uppercase}
+  #taker{position:absolute;top:18px;right:18px;display:flex;flex-direction:column;align-items:flex-end;padding:6px 12px;border-radius:5px;background:var(--panel);backdrop-filter:blur(6px);
+    border-right:4px solid var(--away);font-family:var(--display);box-shadow:0 6px 24px rgba(0,0,0,.45)}
+  #taker-name{font-weight:700;font-size:20px;letter-spacing:.05em;text-transform:uppercase}
+  #taker-note{font-weight:600;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
   #streak{display:flex;gap:5px;margin-top:3px}
   #streak i{width:16px;height:5px;border-radius:2px;background:rgba(255,255,255,.18);display:block}
   #streak i.on{background:var(--good);box-shadow:0 0 8px rgba(57,217,138,.7)}
@@ -87,6 +91,7 @@
     <div class="num" id="score-them">0</div><div class="team">Them<i style="background:var(--away)"></i></div>
     <div class="meta"><span id="shot">Penalty 1 of 10</span><div id="streak" title="Keep out three in a row to score"><i></i><i></i><i></i></div></div>
   </div>
+  <div id="taker"><span id="taker-name"></span><span id="taker-note"></span></div>
   <div id="flash"><div id="flash-main"></div><div id="flash-sub"></div></div>
   <div id="radar" title="Your gloves in the goal"><div id="radar-dot"></div></div>
   <div id="status"></div>
