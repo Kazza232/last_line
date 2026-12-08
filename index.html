@@ -1197,8 +1197,398 @@
   /*@@BG-END@@*/
 
   /*@@PITCH-START@@*/
-  function drawPitch(){ ctx.fillStyle="#1b6a39"; ctx.fillRect(0,cam().hz,VW,VH); }
-  function drawGoalEdges(){}
+  /* ===== Pitch + first-person goal frame =====
+     drawPitch()     : turf, mown stripes, markings, perimeter boards and the far goal.
+     drawGoalEdges() : the keeper's own posts and crossbar, seen in peripheral vision.
+     Both are static, so each is rendered once into an offscreen canvas and only
+     rebuilt when the viewport (VW, VH) or the device pixel ratio changes.           */
+
+  const PITCH_ZNEAR = 0.7;      // never project ground closer than this (metres)
+  const PITCH_LINE = 0.14;      // painted line width (metres) right by the keeper
+  const PITCH_STRIPE = 5.5;     // mowing stripe depth (metres)
+  const PITCH_BOARD_X = 38;     // perimeter boards: 4 m outside the touchlines...
+  const PITCH_BOARD_Z = 109;    // ...and 4 m behind the far goal line
+  const PITCH_CHALK = "238,243,255";
+  const PITCH_INK = "#0a0f24";
+
+  let PITCH_turf = null;        // { cv, key } offscreen pitch
+  let PITCH_frame = null;       // { cv, key } offscreen goal frame
+
+  /* ---------- small helpers ---------- */
+
+  function PITCH_dpr() {
+    return typeof DPR !== "undefined" ? DPR : Math.min(window.devicePixelRatio || 1, 2);
+  }
+
+  // An offscreen canvas the size of the view, already scaled so 1 unit = 1 CSS px.
+  function PITCH_makeLayer() {
+    const d = PITCH_dpr(), cv = document.createElement("canvas");
+    cv.width = Math.max(1, Math.round(VW * d));
+    cv.height = Math.max(1, Math.round(VH * d));
+    const g = cv.getContext("2d");
+    g.setTransform(d, 0, 0, d, 0, 0);
+    return { cv, g, key: VW + "x" + VH + "@" + d };
+  }
+
+  function PITCH_stale(layer) {
+    return !layer || layer.key !== VW + "x" + VH + "@" + PITCH_dpr();
+  }
+
+  // Deterministic random numbers, so a rebuild after a resize looks the same.
+  function PITCH_seeded(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s = (s + 0x6D2B79F5) >>> 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Blend two [r,g,b] colours; returns a css colour string.
+  function PITCH_mix(a, b, t) {
+    const m = (i) => Math.round(a[i] + (b[i] - a[i]) * t);
+    return "rgb(" + m(0) + "," + m(1) + "," + m(2) + ")";
+  }
+
+  // Points [X,Z] on a ground circle, from angle a0 to a1 (0 = straight down the pitch).
+  function PITCH_circle(cx, cz, r, a0, a1, n) {
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const a = a0 + (a1 - a0) * i / n;
+      pts.push([cx + Math.sin(a) * r, cz + Math.cos(a) * r]);
+    }
+    return pts;
+  }
+
+  // Trace a ground polygon given world points [X,Z].
+  function PITCH_groundPath(g, c, pts) {
+    g.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const p = c.p(pts[i][0], 0, Math.max(pts[i][1], PITCH_ZNEAR));
+      if (i) g.lineTo(p.x, p.y); else g.moveTo(p.x, p.y);
+    }
+    g.closePath();
+  }
+
+  /* Paint a ground line through world points [X,Z]. The line has a real width in
+     metres, so it thins with distance; that width is nudged up the further away
+     it is (true 12 cm lines go sub-pixel past the penalty spot), and a 1 px
+     hairline down the middle makes sure far-away markings never disappear.       */
+  function PITCH_groundLine(g, c, pts, closed) {
+    const n = pts.length, left = [], right = [];
+    const dir = (a, b) => {
+      const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz) || 1;
+      return [dx / l, dz / l];
+    };
+    for (let i = 0; i < n; i++) {
+      const prev = closed ? pts[(i + n - 1) % n] : pts[Math.max(i - 1, 0)];
+      const next = closed ? pts[(i + 1) % n] : pts[Math.min(i + 1, n - 1)];
+      const d0 = i === 0 && !closed ? dir(pts[i], next) : dir(prev, pts[i]);
+      const d1 = i === n - 1 && !closed ? d0 : dir(pts[i], next);
+      // mitred offset: average the two segment normals, stretch to keep the width
+      let mx = -(d0[1] + d1[1]), mz = d0[0] + d1[0];
+      const ml = Math.hypot(mx, mz) || 1;
+      mx /= ml; mz /= ml;
+      const h = PITCH_LINE / 2 * (1 + Math.max(pts[i][1], 0) / 9);
+      const k = h / Math.max(0.35, mx * -d0[1] + mz * d0[0]);
+      left.push([pts[i][0] + mx * k, pts[i][1] + mz * k]);
+      right.push([pts[i][0] - mx * k, pts[i][1] - mz * k]);
+    }
+    g.fillStyle = "rgba(" + PITCH_CHALK + ",.95)";
+    if (closed) {
+      // ring: outer loop and inner loop, filled even-odd
+      g.beginPath();
+      for (const loop of [left, right]) {
+        loop.forEach((q, i) => {
+          const p = c.p(q[0], 0, Math.max(q[1], PITCH_ZNEAR));
+          if (i) g.lineTo(p.x, p.y); else g.moveTo(p.x, p.y);
+        });
+        g.closePath();
+      }
+      g.fill("evenodd");
+    } else {
+      PITCH_groundPath(g, c, left.concat(right.reverse()));
+      g.fill();
+    }
+    // hairline
+    g.beginPath();
+    pts.forEach((q, i) => {
+      const p = c.p(q[0], 0, Math.max(q[1], PITCH_ZNEAR));
+      if (i) g.lineTo(p.x, p.y); else g.moveTo(p.x, p.y);
+    });
+    if (closed) g.closePath();
+    g.strokeStyle = "rgba(" + PITCH_CHALK + ",.5)";
+    g.lineWidth = 1;
+    g.lineJoin = "round";
+    g.stroke();
+  }
+
+  /* ---------- pitch layers ---------- */
+
+  // Mown stripes: bands of constant depth, drawn far to near so nothing can seam.
+  function PITCH_paintTurf(g, c) {
+    const nearA = [52, 178, 88], nearB = [40, 162, 78];     // floodlit stripes by the keeper
+    const farA = [26, 132, 86], farB = [20, 112, 76];       // cooler, deeper greens far away
+    g.fillStyle = PITCH_mix(farB, farB, 0);
+    g.fillRect(0, c.hz - 2, VW, VH - c.hz + 2);
+    const bands = Math.ceil(PITCH_BOARD_Z / PITCH_STRIPE);
+    for (let i = bands - 1; i >= 0; i--) {
+      const zFar = (i + 1) * PITCH_STRIPE;
+      const t = Math.pow(clamp((i * PITCH_STRIPE) / 95, 0, 1), 0.8);
+      g.fillStyle = i % 2 ? PITCH_mix(nearA, farA, t) : PITCH_mix(nearB, farB, t);
+      const y = c.p(0, 0, zFar).y;
+      g.fillRect(0, y, VW, VH - y);
+    }
+  }
+
+  // Close-up grass: faint mower tracks running away from the camera, and a few tufts.
+  function PITCH_paintGrass(g, c) {
+    const rand = PITCH_seeded(1105);
+    const zEnd = 16.5, yEnd = c.p(0, 0, zEnd).y;
+    g.save();
+    g.beginPath();
+    g.rect(0, yEnd, VW, VH - yEnd);
+    g.clip();
+    // mower tracks every 0.9 m, fading out toward the edge of the box
+    const fade = g.createLinearGradient(0, yEnd, 0, VH);
+    fade.addColorStop(0, "rgba(10,60,40,0)");
+    fade.addColorStop(1, "rgba(10,60,40,.09)");
+    g.fillStyle = fade;
+    for (let X = -40.05; X < 40; X += 0.9) {
+      PITCH_groundPath(g, c, [[X, PITCH_ZNEAR], [X, zEnd], [X + 0.045, zEnd], [X + 0.045, PITCH_ZNEAR]]);
+      g.fill();
+    }
+    // tufts: tiny two-blade marks, bigger and bolder the closer they are
+    g.lineCap = "round";
+    const tufts = Math.round(clamp(VW / 7, 50, 170));    // fewer on a narrow phone screen
+    for (let i = 0; i < tufts; i++) {
+      const Z = 1.6 + Math.pow(rand(), 1.6) * 9;
+      const half = (VW / 2) / c.s(Z) + 0.3;
+      const X = (rand() * 2 - 1) * half;
+      const p = c.p(X, 0, Z), h = 0.05 * p.s, lean = (rand() - 0.5) * h;
+      g.strokeStyle = rand() < 0.5 ? "rgba(140,235,150,.32)" : "rgba(8,70,44,.30)";
+      g.lineWidth = Math.max(1, 0.012 * p.s);
+      g.beginPath();
+      g.moveTo(p.x - h * 0.35, p.y);
+      g.lineTo(p.x - h * 0.2 + lean, p.y - h);
+      g.moveTo(p.x + h * 0.3, p.y);
+      g.lineTo(p.x + h * 0.45 + lean, p.y - h * 0.7);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  // Floodlights: a warm pool over the penalty area, and darker far corners.
+  function PITCH_paintLight(g, c) {
+    const mid = c.p(0, 0, 11), far = c.p(0, 0, 60);
+    const rx = Math.max(VW * 0.62, 15 * mid.s), ry = (VH - far.y) * 0.85;
+    g.save();
+    g.beginPath();
+    g.rect(0, c.hz - 2, VW, VH - c.hz + 2);
+    g.clip();
+    g.translate(VW / 2, mid.y);
+    g.scale(1, ry / rx);
+    const pool = g.createRadialGradient(0, 0, 0, 0, 0, rx);
+    pool.addColorStop(0, "rgba(236,255,200,.15)");
+    pool.addColorStop(0.45, "rgba(210,255,190,.07)");
+    pool.addColorStop(1, "rgba(210,255,190,0)");
+    g.fillStyle = pool;
+    g.fillRect(-rx, -rx, rx * 2, rx * 2);
+    g.restore();
+  }
+
+  function PITCH_paintCorners(g, c) {
+    const top = c.hz - 2, r = Math.max(VW * 0.5, VH * 0.45);
+    for (const x of [0, VW]) {
+      const sh = g.createRadialGradient(x, top, 0, x, top, r);
+      sh.addColorStop(0, "rgba(6,8,20,.55)");
+      sh.addColorStop(0.5, "rgba(6,8,20,.2)");
+      sh.addColorStop(1, "rgba(6,8,20,0)");
+      g.fillStyle = sh;
+      g.fillRect(x ? VW - r : 0, top, r, r);
+    }
+  }
+
+  // Every marking on the pitch, projected from real dimensions.
+  function PITCH_paintMarkings(g, c) {
+    const N = PITCH_ZNEAR, TAU = Math.PI * 2;
+    const arc = Math.acos(5.5 / 9.15);                       // where the "D" meets the box
+    const line = (pts, closed) => PITCH_groundLine(g, c, pts, closed);
+    // far half first
+    line([[-34, N], [-34, 105], [34, 105], [34, N]]);                        // touchlines + far goal line
+    line([[-20.16, 105], [-20.16, 88.5], [20.16, 88.5], [20.16, 105]]);      // far penalty area
+    line([[-9.16, 105], [-9.16, 99.5], [9.16, 99.5], [9.16, 105]]);          // far six-yard box
+    line(PITCH_circle(0, 94, 9.15, Math.PI - arc, Math.PI + arc, 24));       // far "D"
+    line([[-34, 52.5], [34, 52.5]]);                                         // halfway line
+    line(PITCH_circle(0, 52.5, 9.15, 0, TAU, 72).slice(0, 72), true);        // centre circle
+    // our end
+    line(PITCH_circle(0, 11, 9.15, -arc, arc, 40));                          // penalty "D"
+    line([[-20.16, N], [-20.16, 16.5], [20.16, 16.5], [20.16, N]]);          // penalty area
+    line([[-9.16, N], [-9.16, 5.5], [9.16, 5.5], [9.16, N]]);                // six-yard box
+    // spots
+    g.fillStyle = "rgba(" + PITCH_CHALK + ",.97)";
+    for (const z of [11, 52.5, 94]) {
+      PITCH_groundPath(g, c, PITCH_circle(0, z, 0.16, 0, TAU, 20));
+      g.fill();
+      const p = c.p(0, 0, z);
+      g.fillRect(p.x - 0.75, p.y - 0.5, 1.5, 1);             // keeps the far ones visible
+    }
+  }
+
+  // Perimeter: LED boards around the pitch and the dark wall of the stands behind them.
+  function PITCH_paintBoards(g, c) {
+    const BX = PITCH_BOARD_X, BZ = PITCH_BOARD_Z, top = c.hz - 2;
+    const glow = ["#24e6c8", "#ff2e88", "#ffcf5c"];
+    const farL = c.p(-BX, 0, BZ), farR = c.p(BX, 0, BZ), farTop = c.p(0, 1, BZ).y;
+    // wall behind the far boards
+    g.fillStyle = PITCH_INK;
+    g.fillRect(farL.x - 1, top, farR.x - farL.x + 2, farL.y - top);
+    // side walls + side boards
+    for (const sgn of [-1, 1]) {
+      const near = c.p(sgn * BX, 0, PITCH_ZNEAR), far = sgn < 0 ? farL : farR;
+      g.fillStyle = PITCH_INK;
+      g.beginPath();
+      g.moveTo(far.x, far.y);
+      g.lineTo(near.x, near.y);
+      g.lineTo(near.x, top);
+      g.lineTo(far.x, top);
+      g.closePath();
+      g.fill();
+      // 6 m panels running down the touchline, a lit one every other panel
+      for (let z = BZ, i = 0; z > 6; z -= 6, i++) {
+        const a = c.p(sgn * BX, 0, z), b = c.p(sgn * BX, 0, z - 6);
+        const at = c.p(sgn * BX, 1, z), bt = c.p(sgn * BX, 1, z - 6);
+        g.fillStyle = i % 2 ? "#141c40" : glow[(i / 2) % 3];
+        g.globalAlpha = i % 2 ? 1 : 0.8;
+        g.beginPath();
+        g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.lineTo(bt.x, bt.y); g.lineTo(at.x, at.y);
+        g.closePath();
+        g.fill();
+      }
+      g.globalAlpha = 1;
+    }
+    // far boards: panels across the end of the ground
+    const panels = 12, w = (farR.x - farL.x) / panels;
+    for (let i = 0; i < panels; i++) {
+      g.fillStyle = i % 2 ? "#141c40" : glow[(i / 2) % 3];
+      g.globalAlpha = i % 2 ? 1 : 0.8;
+      g.fillRect(farL.x + i * w, farTop, w + 0.5, farL.y - farTop);
+    }
+    g.globalAlpha = 1;
+  }
+
+  // The goal at the other end: white frame and a hint of net.
+  function PITCH_paintFarGoal(g, c) {
+    const Z = 105, HW = 3.66, H = 2.44;
+    const bl = c.p(-HW, 0, Z), tr = c.p(HW, H, Z);
+    const w = tr.x - bl.x, h = bl.y - tr.y;
+    const lw = Math.max(1.5, 0.12 * bl.s);
+    // net: a pale panel with a grid whose cells never get tighter than ~3 px
+    g.fillStyle = "rgba(" + PITCH_CHALK + ",.13)";
+    g.fillRect(bl.x, tr.y, w, h);
+    g.strokeStyle = "rgba(" + PITCH_CHALK + ",.3)";
+    g.lineWidth = 0.6;
+    const cols = clamp(Math.floor(w / 3.5), 3, 14), rows = clamp(Math.floor(h / 3.5), 2, 5);
+    g.beginPath();
+    for (let i = 1; i < cols; i++) { g.moveTo(bl.x + w * i / cols, tr.y); g.lineTo(bl.x + w * i / cols, bl.y); }
+    for (let j = 1; j < rows; j++) { g.moveTo(bl.x, tr.y + h * j / rows); g.lineTo(tr.x, tr.y + h * j / rows); }
+    g.stroke();
+    // frame
+    g.strokeStyle = "#eef3ff";
+    g.lineWidth = lw;
+    g.lineCap = "round";
+    g.lineJoin = "round";
+    g.beginPath();
+    g.moveTo(bl.x, bl.y); g.lineTo(bl.x, tr.y); g.lineTo(tr.x, tr.y); g.lineTo(tr.x, bl.y);
+    g.stroke();
+  }
+
+  function PITCH_build() {
+    const L = PITCH_makeLayer(), g = L.g, c = cam();
+    PITCH_paintTurf(g, c);
+    PITCH_paintGrass(g, c);
+    PITCH_paintLight(g, c);
+    PITCH_paintMarkings(g, c);
+    PITCH_paintBoards(g, c);
+    PITCH_paintCorners(g, c);
+    PITCH_paintFarGoal(g, c);
+    PITCH_turf = L;
+  }
+
+  function drawPitch() {
+    if (PITCH_stale(PITCH_turf)) PITCH_build();
+    ctx.drawImage(PITCH_turf.cv, 0, 0, VW, VH);
+  }
+
+  /* ---------- the keeper's own goal, in peripheral vision ---------- */
+
+  function PITCH_buildFrame() {
+    const L = PITCH_makeLayer(), g = L.g;
+    const mx = VW * 0.07, my = VH * 0.11;          // nothing is drawn inside these margins
+    const postOut = mx * 0.2, postIn = mx * 0.95;  // post: outer and inner edge (left side)
+    const barTop = my * 0.3, barBot = my * 0.98;   // crossbar: top and bottom edge
+
+    // 1. vignette: only the far corners of the view darken
+    g.save();
+    g.translate(VW / 2, VH / 2);
+    g.scale(VW / VH, 1);
+    const R = VH * 0.5 * Math.SQRT2;
+    const vig = g.createRadialGradient(0, 0, R * 0.7, 0, 0, R);
+    vig.addColorStop(0, "rgba(6,8,20,0)");
+    vig.addColorStop(1, "rgba(6,8,20,.34)");
+    g.fillStyle = vig;
+    g.fillRect(-VH, -VH, VH * 2, VH * 2);
+    g.restore();
+
+    // 2. net: a dim diamond mesh in the slivers outside the frame
+    g.save();
+    g.beginPath();
+    g.rect(0, 0, VW, VH);
+    g.rect(postOut + 2, barTop + 2, VW - postOut * 2 - 4, VH);
+    g.clip("evenodd");
+    g.fillStyle = "rgba(6,8,20,.6)";
+    g.fillRect(0, 0, VW, VH);
+    const cell = clamp(VW * 0.014, 9, 20);
+    g.strokeStyle = "rgba(" + PITCH_CHALK + ",.28)";
+    g.lineWidth = Math.max(1, cell * 0.09);
+    g.beginPath();
+    for (let x = -VH; x < VW + VH; x += cell) {
+      g.moveTo(x, 0); g.lineTo(x + VH, VH);
+      g.moveTo(x, 0); g.lineTo(x - VH, VH);
+    }
+    g.stroke();
+    g.restore();
+
+    // 3. crossbar: soft-edged, shaded on its underside
+    const bar = g.createLinearGradient(0, barTop, 0, barBot);
+    bar.addColorStop(0, "rgba(" + PITCH_CHALK + ",0)");
+    bar.addColorStop(0.16, "rgba(" + PITCH_CHALK + ",.97)");
+    bar.addColorStop(0.58, "rgba(" + PITCH_CHALK + ",.97)");
+    bar.addColorStop(0.84, "rgba(176,190,226,.95)");
+    bar.addColorStop(1, "rgba(176,190,226,0)");
+    g.fillStyle = bar;
+    g.fillRect(postOut, barTop, VW - postOut * 2, barBot - barTop);
+
+    // 4. posts: same treatment, shaded on the side facing away from the play
+    for (const sgn of [-1, 1]) {
+      const x0 = sgn < 0 ? postOut : VW - postOut, x1 = sgn < 0 ? postIn : VW - postIn;
+      const post = g.createLinearGradient(x0, 0, x1, 0);
+      post.addColorStop(0, "rgba(176,190,226,0)");
+      post.addColorStop(0.16, "rgba(176,190,226,.95)");
+      post.addColorStop(0.45, "rgba(" + PITCH_CHALK + ",.97)");
+      post.addColorStop(0.74, "rgba(" + PITCH_CHALK + ",.97)");
+      post.addColorStop(1, "rgba(" + PITCH_CHALK + ",0)");
+      g.fillStyle = post;
+      g.fillRect(Math.min(x0, x1), barTop + (barBot - barTop) * 0.1, Math.abs(x1 - x0), VH);
+    }
+    PITCH_frame = L;
+  }
+
+  function drawGoalEdges() {
+    if (PITCH_stale(PITCH_frame)) PITCH_buildFrame();
+    ctx.drawImage(PITCH_frame.cv, 0, 0, VW, VH);
+  }
   /*@@PITCH-END@@*/
 
   /* ---------- penalty taker: a jointed cartoon player, facing the keeper ----------
