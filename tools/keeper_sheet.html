@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Keeper body contact sheet (dev tool)</title>
+<style>
+  html,body{margin:0;background:#000;color:#9fb;font:12px monospace}
+  #grid{display:grid;grid-template-columns:repeat(3,1fr);gap:2px}
+  figure{margin:0;position:relative} iframe{display:block;width:100%;aspect-ratio:16/10;border:0}
+  figcaption{position:absolute;right:6px;bottom:4px;text-shadow:0 0 3px #000}
+</style>
+<div id="grid"></div>
+<script>
+/* Dev tool: the replay keeper (src/replayKeeper.js) in a grid of poses, each one a tools/preview.html frame.
+   Query:
+     poses=ready,high,diveRight,diveLeft,low,step   which previews to show (keeperBody debug names)
+     at=1.0            time within the demo move (hands leave at 0.62 s, the save is at 1.0 s, then the body falls);
+                       give several, comma-separated, to see one pose through time instead: poses=diveRight&at=0.8,0.9,1.0,1.1,1.3,1.8
+     cam, look, fov    passed on to preview.html (defaults: a camera on the pitch, 7 m out)
+   Screenshot it with:  PORT=8772 node tools/shot.mjs "tools/keeper_sheet.html?..." out.png 1500 640 6000 */
+const Q = new URLSearchParams(location.search);
+const poses = (Q.get('poses') || 'ready,high,diveRight,diveLeft,low,step').split(',');
+const ats = (Q.get('at') || '1.0').split(',');
+const cam = Q.get('cam') || '-1.5,1.3,-7', look = Q.get('look') || '0,1.15,0', fov = Q.get('fov') || '46';
+const grid = document.getElementById('grid');
+let pending = 0;
+for (const pose of poses) for (const at of ats) {
+  const fig = document.createElement('figure'), frame = document.createElement('iframe');
+  frame.src = `preview.html?mod=replayKeeper&neutral=1&freeze=1&drive=${pose}&at=${at}&cam=${cam}&look=${look}&fov=${fov}`;
+  pending++;
+  frame.addEventListener('load', () => { const wait = setInterval(() => { if (frame.contentWindow.__ready) { clearInterval(wait); if (--pending === 0) window.__ready = true; } }, 100); });
+  const cap = document.createElement('figcaption'); cap.textContent = pose + '  t=' + at;
+  fig.append(frame, cap); grid.append(fig);
+}
+</script>

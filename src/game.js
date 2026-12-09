@@ -12,11 +12,12 @@ export const STREAK_FOR_GOAL = 3;
 
 const rand = (a, b) => a + Math.random() * (b - a);
 
-export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio, ui }) {
+export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio, ui, replay = null }) {
   let state = 'idle', timer = 0, diff = DIFFICULTY.normal;
   let shot = 0, streak = 0, hype = 0, flightTime = 0, held = false, touched = false, hitPost = false;
   const score = { you: 0, them: 0 }, stats = { saves: 0, bestStreak: 0, run: 0 };
   let plan = null, predicted = null;
+  let replayDue = false;            // this penalty gets a slow-motion replay (see replay.js) before the next one
   const prev = new THREE.Vector3(), tmp = new THREE.Vector3(), n = new THREE.Vector3();
 
   // easy-mode guide: a ring on the glove plane where the ball will arrive
@@ -49,6 +50,8 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
     // outcome: 'goal' | 'save' | 'catch' | 'post' | 'wide'
     state = 'aftermath'; timer = outcome === 'goal' ? 3.6 : 3.2;
     noteOutcome(outcome);                                                 // the taker remembers how his penalty went
+    replayDue = !!replay && replay.outcome(outcome);
+    if (replayDue) timer = 1.5;                 // let the live moment land (1.2 s), dip to black, then the replay
     guide.visible = false;
     const keptOut = outcome !== 'goal';
     if (keptOut) {
@@ -111,9 +114,15 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
     const level = Math.max(hype, tension);
     stadium.setHype(level); audio.setHype(level);
 
+    if (state === 'replay') {
+      if (replay.active) return;                // replay.js owns the picture; the match stands still
+      state = 'aftermath'; timer = 0;           // it ended on black with everything put back: carry on from here
+    }
+
     prev.copy(ball.pos);
     const events = ball.update(dt);
     for (const e of events) {
+      if (replay) replay.ballEvent(e);
       if (e === 'post') { audio.post(); hitPost = true; keeper.addShake(0.008); }
       else if (e === 'bounce') audio.bounce();
       else if (e === 'net') { audio.net(); stadium.netHit(ball.pos.clone(), ball.vel.length()); if (state === 'flight') decide('goal'); }
@@ -144,8 +153,12 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
         else if (dead) decide(hitPost ? 'post' : 'save');
       }
       if (guide.visible) guide.material.opacity = 0.35 + 0.35 * Math.sin(flightTime * 18);
+    } else if (state === 'aftermath' && replayDue) {
+      if (timer <= 0.3) ui.fade(true);
+      if (timer <= 0) { replayDue = false; state = 'replay'; replay.play(); }
     } else if (state === 'aftermath' && timer <= 0) {
       if (shot >= SHOTS_PER_MATCH) {
+        ui.fade(false);
         state = 'done'; keeper.setEnabled(false); held = false; ball.placeOnSpot(); taker.reset();
         ui.showResult({ you: score.you, them: score.them, saves: stats.saves, bestStreak: stats.bestStreak, shots: SHOTS_PER_MATCH, difficulty: diff.label });
       } else { state = 'cut'; timer = 0.35; ui.fade(true); }        // cut away, like TV, while everyone resets
@@ -153,7 +166,7 @@ export function createGame({ scene, ball, keeper, taker, stadium, gloves, audio,
       nextShot(); ui.fade(false);
     }
 
-    keeper.update(dt, { arriving: state === 'flight' && ball.pos.z > -5 && !touched });
+    keeper.update(dt, { arriving: state === 'flight' && ball.pos.z > -5 && !touched, flight: state === 'flight' && !touched, speed: ball.vel.length() });
   }
 
   return {
