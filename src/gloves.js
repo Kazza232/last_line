@@ -1,20 +1,22 @@
-// The goalkeeper's own gloves and forearms, seen in first person.
+// The goalkeeper's own gloves and arms, seen from behind him.
 //
-// Each arm is ONE skinned mesh (glove + wristband + sleeve) sharing one material and one
-// procedurally painted texture atlas, so both arms cost two draw calls (plus shadow passes).
+// Each arm is ONE skinned mesh (glove + wristband + sleeve to the shoulder) sharing one material
+// and one procedurally painted texture atlas, so both arms cost two draw calls (plus shadow
+// passes). His body (keeperbody.js) is a third mesh that lives in the same group.
 //
 // Hand-local space (what the game orients): palm faces -Z, fingers point +Y, the origin is the
 // centre of the palm. The left hand is modelled with the thumb at +X; the right hand is the
 // exact mirror image (geometry and skeleton are reflected in X).
 //
-// The game should set left/right position and quaternion, then call update(dt), then render.
+// The game sets left/right position and quaternion, says where the body is (setBody) and how the
+// hands are shaped (setShape), then calls update(dt), then renders. update() solves each arm from
+// its shoulder to its wrist with a real elbow; arms have fixed human lengths, so if the hands are
+// out of reach it is the body that moves.
 
-import { KEEPER } from './world.js';
+import { KEEPER, PITCH } from './world.js';
+import { DEG, clamp01, lerp, smooth, noise, circ, wave, put, layoutBands, makeAtlasMaterial, AX, AY, AZ, profile, ring, roundCap, makeBuilder } from './modelkit.js';
+import { createBody } from './keeperbody.js';
 
-const DEG = Math.PI / 180;
-const clamp01 = x => Math.min(1, Math.max(0, x));
-const lerp = (a, b, t) => a + (b - a) * t;
-const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 
 // ---------------------------------------------------------------------------------------------
 // Anatomy (metres, left hand). A gloved hand is 0.21 long and 0.13 wide.
@@ -66,21 +68,30 @@ const CUFF = [
 ];
 const STRAP = { y0: -0.079, y1: -0.121, proud: 0.0030 };
 
-// The arm: bones sit at these rest distances from the wrist; the sleeve is lofted through them.
+// The arm, at life size: wrist to elbow 0.27, elbow to shoulder 0.30. Bones sit at these distances
+// from the wrist (closer together round the elbow); the sleeve is lofted through them.
 const WRIST_Y = -0.060;
-const ARM_R = [0, 0.03, 0.06, 0.09, 0.125, 0.16, 0.21, 0.27, 0.33, 0.39, 0.45, 0.50, 0.55, 0.60];
+const FOREARM = 0.27;
+const ARM_R = [0, 0.03, 0.06, 0.09, 0.125, 0.16, 0.20, 0.235, 0.255, FOREARM, 0.285, 0.305, 0.34, 0.39, 0.44, 0.49, 0.53, 0.57];
+const ELBOW = ARM_R.indexOf(FOREARM);
 const ARM_LEN = ARM_R[ARM_R.length - 1];
-const ARM_NEAR = 0.16;                    // this much of the arm next to the wrist never stretches
-const ARM_SHAPE = [                       // [rest distance, half width, half depth]
+const ARM_SHAPE = [                       // loose sleeve: [distance from the wrist, half width, half depth]
   [0.020, 0.0330, 0.0240],
-  [0.080, 0.0368, 0.0272],
-  [0.140, 0.0430, 0.0360],
-  [0.250, 0.0500, 0.0450],
-  [0.360, 0.0475, 0.0440],
-  [0.500, 0.0540, 0.0500],
-  [0.600, 0.0560, 0.0520],
+  [0.080, 0.0372, 0.0280],
+  [0.140, 0.0450, 0.0385],
+  [0.200, 0.0500, 0.0460],                // forearm
+  [0.250, 0.0475, 0.0450],
+  [0.275, 0.0490, 0.0480],                // elbow
+  [0.330, 0.0515, 0.0510],
+  [0.420, 0.0580, 0.0570],                // upper arm
+  [0.500, 0.0625, 0.0600],
+  [0.570, 0.0650, 0.0630],                // shoulder
 ];
-const MAX_WRIST_BEND = 58 * DEG;
+const ELBOW_ROUND = 0.032;                // the elbow turns over this much arm either side of the joint
+const ELBOW_POLE = [0.45, -1, 0.5];     // where elbows like to go, in body space: out, down toward the hips, back
+const GHOST = 0.3;                        // how solid the body stays when it is in the way of the view
+const MAX_REACH = 0.994;                  // shoulder to wrist never exceeds this much of the arm's length
+
 
 // Skeleton layout (indices into the bone list).
 const BONE = {
@@ -95,7 +106,7 @@ const BONE = {
 // roughness (G) in another.
 // ---------------------------------------------------------------------------------------------
 
-const TEX_W = 1024, TEX_H = 2048, BAND_PAD = 3;
+const TEX_W = 1024, TEX_H = 2048;
 const COL = {
   white: [0.93, 0.94, 0.95],
   latex: [0.92, 0.92, 0.90],
@@ -104,27 +115,6 @@ const COL = {
   volt: [0.80, 0.96, 0.16],
   sleeve: [0.17, 0.20, 0.25],
 };
-
-function hash(ix, iy) {
-  let h = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
-}
-
-// Value noise that repeats every `period` cells in x, so bands tile around a limb.
-function noise(x, y, period) {
-  const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
-  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
-  const xa = ((x0 % period) + period) % period, xb = (xa + 1) % period;
-  return lerp(lerp(hash(xa, y0), hash(xb, y0), sx), lerp(hash(xa, y0 + 1), hash(xb, y0 + 1), sx), sy);
-}
-
-const circ = (u, c) => { const d = Math.abs(u - c) % 1; return Math.min(d, 1 - d); };
-const wave = x => 0.5 + 0.5 * Math.sin(x * Math.PI * 2);
-
-function put(o, c, k, rough, h) {
-  o.r = c[0] * k; o.g = c[1] * k; o.b = c[2] * k; o.rough = rough; o.h = h;
-}
 
 // The invented club mark: two stacked chevrons. x, y roughly within -1..1; returns 1 inside.
 function chevronMark(x, y) {
@@ -224,199 +214,10 @@ function paintSleeve(u, v, o) {
   else if (stripe < 0.021) put(o, COL.black, 1, 0.8, 0.4);
 }
 
-const BANDS = {};
-[['finger', 192, paintFinger], ['body', 512, paintBody], ['rubber', 128, paintRubber], ['ridge', 128, paintRidge], ['panel', 256, paintPanel],
-  ['tab', 128, paintTab], ['cuff', 128, paintCuff], ['strap', 128, paintStrap], ['sleeve', 448, paintSleeve]]
-  .reduce((y0, [name, rows, paint]) => {
-    BANDS[name] = { y0, rows, paint, v0: (y0 + BAND_PAD) / TEX_H, v1: (y0 + rows - BAND_PAD) / TEX_H };
-    return y0 + rows;
-  }, 0);
+const BANDS = layoutBands([['finger', 192, paintFinger], ['body', 512, paintBody], ['rubber', 128, paintRubber], ['ridge', 128, paintRidge], ['panel', 256, paintPanel],
+  ['tab', 128, paintTab], ['cuff', 128, paintCuff], ['strap', 128, paintStrap], ['sleeve', 448, paintSleeve]], TEX_H);
 
-function paintAtlas() {
-  const color = new Uint8Array(TEX_W * TEX_H * 4), data = new Uint8Array(TEX_W * TEX_H * 4);
-  const o = { r: 0, g: 0, b: 0, rough: 0, h: 0 };
-  const byte = x => Math.max(0, Math.min(255, Math.round(x * 255)));
-  for (const band of Object.values(BANDS)) {
-    for (let row = 0; row < band.rows; row++) {
-      const v = (row + 0.5) / band.rows;
-      for (let x = 0; x < TEX_W; x++) {
-        band.paint((x + 0.5) / TEX_W, v, o);
-        const i = ((band.y0 + row) * TEX_W + x) * 4;
-        color[i] = byte(o.r); color[i + 1] = byte(o.g); color[i + 2] = byte(o.b); color[i + 3] = 255;
-        data[i] = byte(o.h); data[i + 1] = byte(o.rough); data[i + 3] = 255;
-      }
-    }
-  }
-  return { color, data };
-}
-
-function makeMaterial(THREE, renderer) {
-  const { color, data } = paintAtlas();
-  const aniso = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 1;
-  const texture = (pixels, colorSpace) => {
-    const t = new THREE.DataTexture(pixels, TEX_W, TEX_H, THREE.RGBAFormat);
-    t.colorSpace = colorSpace;
-    t.wrapS = THREE.RepeatWrapping;
-    t.generateMipmaps = true;
-    t.minFilter = THREE.LinearMipmapLinearFilter;
-    t.magFilter = THREE.LinearFilter;
-    t.anisotropy = aniso;
-    t.needsUpdate = true;
-    return t;
-  };
-  const map = texture(color, THREE.SRGBColorSpace), detail = texture(data, THREE.NoColorSpace);
-  return new THREE.MeshStandardMaterial({
-    map, roughnessMap: detail, bumpMap: detail, bumpScale: 2.2, roughness: 1, metalness: 0,
-    // a whisper of self-light keeps the white latex from going muddy when the floodlights are
-    // all in front of the keeper and the backs of the hands are in shade
-    emissive: 0xffffff, emissiveMap: map, emissiveIntensity: 0.035,
-  });
-}
-
-// ---------------------------------------------------------------------------------------------
-// Geometry kit: everything is a loft through superellipse rings, with rounded caps.
-// ---------------------------------------------------------------------------------------------
-
-const AX = [1, 0, 0], AY = [0, 1, 0], AZ = [0, 0, 1];
-
-// Catmull-Rom through rows of numbers keyed (and sorted) by their first column.
-function profile(keys, x) {
-  let i = 0;
-  while (i < keys.length - 2 && x > keys[i + 1][0]) i++;
-  const k0 = keys[Math.max(i - 1, 0)], k1 = keys[i], k2 = keys[i + 1], k3 = keys[Math.min(i + 2, keys.length - 1)];
-  const t = clamp01((x - k1[0]) / (k2[0] - k1[0])), t2 = t * t, t3 = t2 * t;
-  return k1.map((_, c) => 0.5 * (2 * k1[c] + (k2[c] - k0[c]) * t + (2 * k0[c] - 5 * k1[c] + 4 * k2[c] - k3[c]) * t2
-    + (3 * k1[c] - k0[c] - 3 * k2[c] + k3[c]) * t3));
-}
-
-// A ring perpendicular to Y. rzb / rzp are the depths toward the back (+Z) and the palm (-Z).
-function ring(y, rx, rzb, rzp, n, w, v, tilt = 0, z = 0) {
-  const ax = tilt ? [Math.cos(tilt), Math.sin(tilt), 0] : AX;
-  return { c: [0, y, z], ax, az: AZ, rx, rzb, rzp, n, w, v };
-}
-
-// Close the end of a loft with a quarter-ellipse dome running `len` along `dir`.
-function roundCap(rings, dir, len, steps = 5) {
-  const last = rings[rings.length - 1];
-  for (let k = 1; k <= steps; k++) {
-    const a = k / steps * Math.PI / 2, s = k === steps ? 0 : Math.cos(a), h = Math.sin(a) * len;
-    rings.push({ ...last, c: last.c.map((c, i) => c + dir[i] * h), rx: last.rx * s, rzb: last.rzb * s, rzp: last.rzp * s,
-      v: lerp(last.v, 1, k / steps) });
-  }
-}
-
-function makeBuilder(THREE) {
-  const out = { pos: [], nor: [], uv: [], si: [], sw: [], idx: [] };
-  const p = new THREE.Vector3();
-
-  // Smooth normals for a (rows x cols) grid whose first and last columns coincide.
-  function gridNormals(P, rows, cols) {
-    const N = new Float32Array(P.length);
-    const face = (a, b, c) => {
-      const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
-      const vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2];
-      const n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
-      for (const i of [a, b, c]) { N[i * 3] += n[0]; N[i * 3 + 1] += n[1]; N[i * 3 + 2] += n[2]; }
-    };
-    for (let i = 0; i < rows - 1; i++) {
-      for (let j = 0; j < cols - 1; j++) {
-        const a = i * cols + j, b = a + cols;
-        face(a, b, b + 1); face(a, b + 1, a + 1);
-      }
-    }
-    const weld = ids => {
-      const s = [0, 0, 0];
-      for (const i of ids) for (let k = 0; k < 3; k++) s[k] += N[i * 3 + k];
-      for (const i of ids) for (let k = 0; k < 3; k++) N[i * 3 + k] = s[k];
-    };
-    for (let i = 0; i < rows; i++) weld([i * cols, i * cols + cols - 1]);
-    return N;
-  }
-
-  // Signed volume about the centroid: negative means the grid winds inside out.
-  function insideOut(P, rows, cols) {
-    const c = [0, 0, 0], count = P.length / 3;
-    for (let i = 0; i < P.length; i++) c[i % 3] += P[i] / count;
-    let vol = 0;
-    const tri = (a, b, d) => {
-      const ax = P[a * 3] - c[0], ay = P[a * 3 + 1] - c[1], az = P[a * 3 + 2] - c[2];
-      const bx = P[b * 3] - c[0], by = P[b * 3 + 1] - c[1], bz = P[b * 3 + 2] - c[2];
-      const dx = P[d * 3] - c[0], dy = P[d * 3 + 1] - c[1], dz = P[d * 3 + 2] - c[2];
-      vol += ax * (by * dz - bz * dy) + ay * (bz * dx - bx * dz) + az * (bx * dy - by * dx);
-    };
-    for (let i = 0; i < rows - 1; i++) {
-      for (let j = 0; j < cols - 1; j++) {
-        const a = i * cols + j, b = a + cols;
-        tri(a, b, b + 1); tri(a, b + 1, a + 1);
-      }
-    }
-    return vol < 0;
-  }
-
-  // rings: [{ c, ax, az, rx, rzb, rzp, n, w: [[bone, weight], ...], v }]
-  // opt: segs, band, uRepeat, matrix (bakes the rings into hand space), planar [halfW, halfH]
-  function loft(rings, { segs, band, uRepeat = 1, matrix = null, planar = null }) {
-    const cols = segs + 1, rows = rings.length, base = out.pos.length / 3;
-    const P = new Float32Array(rows * cols * 3);
-    rings.forEach((r, i) => {
-      const e = 2 / r.n;
-      for (let j = 0; j < cols; j++) {
-        const a = (j % segs) / segs * Math.PI * 2, cs = Math.cos(a), sn = Math.sin(a);
-        const lx = r.rx * Math.sign(cs) * Math.abs(cs) ** e;
-        const lz = (sn >= 0 ? r.rzb : r.rzp) * Math.sign(sn) * Math.abs(sn) ** e;
-        p.set(r.c[0] + r.ax[0] * lx + r.az[0] * lz, r.c[1] + r.ax[1] * lx + r.az[1] * lz, r.c[2] + r.ax[2] * lx + r.az[2] * lz);
-        if (matrix) p.applyMatrix4(matrix);
-        P.set([p.x, p.y, p.z], (i * cols + j) * 3);
-        const u = planar ? 0.5 + 0.5 * lx / planar[0] : j / segs * uRepeat;
-        const v = planar ? 0.5 + 0.5 * lz / planar[1] : r.v;
-        out.uv.push(u, lerp(band.v0, band.v1, clamp01(v)));
-        for (let k = 0; k < 4; k++) {
-          out.si.push(r.w[k] ? r.w[k][0] : 0);
-          out.sw.push(r.w[k] ? r.w[k][1] : 0);
-        }
-      }
-    });
-    const N = gridNormals(P, rows, cols), flip = insideOut(P, rows, cols);
-    for (let i = 0; i < rows * cols; i++) {
-      const l = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) * (flip ? -1 : 1) || 1;
-      out.pos.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]);
-      out.nor.push(N[i * 3] / l, N[i * 3 + 1] / l, N[i * 3 + 2] / l);
-    }
-    for (let i = 0; i < rows - 1; i++) {
-      for (let j = 0; j < segs; j++) {
-        const a = base + i * cols + j, b = a + cols;
-        if (flip) out.idx.push(a, b + 1, b, a, a + 1, b + 1);
-        else out.idx.push(a, b, b + 1, a, b + 1, a + 1);
-      }
-    }
-  }
-
-  // A moulded pad: a flat-topped rounded rectangle standing `t` proud of the XY plane at z.
-  function pad({ x, y, z, w, h, t, n = 4, edge = 0.002, sink = 0.004, bone, band, matrix = null }) {
-    const rx = w / 2, ry = h / 2, wts = typeof bone === 'number' ? [[bone, 1]] : bone;
-    const at = (dz, shrink) => ({ c: [x, y, z + dz], ax: AX, az: AY, rx: rx - shrink, rzb: ry - shrink, rzp: ry - shrink, n, w: wts, v: 0 });
-    const rings = [at(-sink, 0), at(t - edge, 0)];
-    for (let k = 1; k <= 3; k++) {
-      const a = k / 3 * Math.PI / 2;
-      rings.push(at(t - edge + edge * Math.sin(a), edge * (1 - Math.cos(a)) * 1.6));
-    }
-    rings.push({ ...at(t + 0.0005, 0), rx: 0, rzb: 0, rzp: 0 });
-    loft(rings, { segs: 24, band, planar: [rx, ry], matrix });
-  }
-
-  function geometry() {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(out.pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(out.nor, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(out.uv, 2));
-    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(out.si, 4));
-    g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(out.sw, 4));
-    g.setIndex(out.idx);
-    return g;
-  }
-
-  return { loft, pad, geometry };
-}
+const makeMaterial = (THREE, renderer) => makeAtlasMaterial(THREE, renderer, BANDS, TEX_W, TEX_H);
 
 // ---------------------------------------------------------------------------------------------
 // The parts of one (left) arm.
@@ -544,16 +345,17 @@ function buildSleeve(B) {
   const rings = [];
   const add = r => {
     const [, rx, rz] = profile(ARM_SHAPE, r), y = WRIST_Y - r;
-    const v = r < ARM_NEAR ? 0.3 * r / ARM_NEAR : 0.3 + 0.7 * (r - ARM_NEAR) / (ARM_LEN - ARM_NEAR);
-    rings.push(ring(y, rx, rz, rz, 2.15, armWeights(y), v));
+    rings.push(ring(y, rx, rz, rz, 2.15, armWeights(y), r / (ARM_LEN + 0.06)));
   };
   add(0.02);
   for (let i = 1; i < ARM_R.length; i++) {
     add((ARM_R[i - 1] + ARM_R[i]) / 2);
     add(ARM_R[i]);
   }
+  roundCap(rings, [0, -1, 0], 0.06, 5);     // the point of the shoulder, tucked into the jersey
   B.loft(rings, { segs: 24, band: BANDS.sleeve });
 }
+
 
 function buildArmGeometry(THREE) {
   const B = makeBuilder(THREE), m = new THREE.Matrix4();
@@ -619,28 +421,37 @@ function makeArm(THREE, geometry, material, mirror) {
   return {
     mirror, hand, palm, fingers, thumb, armBones, mesh,
     bones: [palm, ...fingers.flat(), ...thumb, ...armBones],
-    shoulder: new THREE.Vector3(),
-    spread: FINGERS.map(() => 0.3), thumbSpread: 0.3,   // eased per digit
-    hit: 0, hitVel: 0,                                   // impact spring
+    shoulder: new THREE.Vector3(), pole: new THREE.Vector3(-mirror, -1, 0.4), wrist: new THREE.Vector3(), elbow: new THREE.Vector3(),
+    len: new Float32Array(ARM_R.length), scale: new Float32Array(ARM_R.length),   // per bone: distance along the arm, size
+    want: { splay: 0.3, curl: 0.7, thumb: 0.3 },                                   // the shape asked for
+    splay: FINGERS.map(() => 0.3), curl: FINGERS.map(() => 0.7), thumbOut: 0.3, thumbCurl: 0.7,   // eased per digit
+    hit: 0, hitVel: 0,                                                             // impact spring
   };
 }
 
-function makeAnimator(THREE) {
+function makeAnimator(THREE, armScale) {
   const X = new THREE.Vector3(1, 0, 0), Z = new THREE.Vector3(0, 0, 1);
   const qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), rest = thumbRest(THREE);
   const v = () => new THREE.Vector3();
-  const wrist = v(), hy = v(), hz = v(), d = v(), f = v(), axis = v(), p1 = v(), p2 = v(), pos = v(), tan = v();
-  const yPrev = v(), yNow = v(), xAxis = v(), zAxis = v(), shoulder = v();
+  const hy = v(), hz = v(), d = v(), f = v(), g = v(), perp = v(), tan = v();
+  const yPrev = v(), yNow = v(), xAxis = v(), zAxis = v();
   const basis = new THREE.Matrix4(), qFrame = new THREE.Quaternion(), qStep = new THREE.Quaternion();
-  const SAMPLES = 24, table = new Float32Array(SAMPLES + 1);
+  const N = ARM_R.length;
 
   const flex = (bone, deg, mirror) => setRotation(bone, qa.setFromAxisAngle(X, deg * DEG), mirror);
 
-  // Ease each digit toward the target spread and run the impact spring (settles in ~0.25 s).
-  function advance(arm, target, dt) {
-    FINGERS.forEach((fd, i) => { arm.spread[i] += (target - arm.spread[i]) * (1 - Math.exp(-fd.rate * dt)); });
-    arm.thumbSpread += (target - arm.thumbSpread) * (1 - Math.exp(-THUMB.rate * dt));
-    const stiffness = 1700, damping = 36;
+  // Ease each digit toward the shape asked for and run the impact spring (settles in ~0.3 s).
+  function advance(arm, dt) {
+    const w = arm.want;
+    FINGERS.forEach((fd, i) => {
+      const k = 1 - Math.exp(-fd.rate * dt);
+      arm.splay[i] += (w.splay - arm.splay[i]) * k;
+      arm.curl[i] += (w.curl - arm.curl[i]) * k;
+    });
+    const k = 1 - Math.exp(-THUMB.rate * dt);
+    arm.thumbOut += (w.thumb - arm.thumbOut) * k;
+    arm.thumbCurl += (w.curl - arm.thumbCurl) * k;
+    const stiffness = 1300, damping = 30;
     for (let left = Math.min(dt, 0.1); left > 1e-6; left -= 1 / 240) {
       const h = Math.min(left, 1 / 240);
       arm.hitVel += (-stiffness * arm.hit - damping * arm.hitVel) * h;
@@ -651,83 +462,82 @@ function makeAnimator(THREE) {
   function poseHand(arm) {
     const m = arm.mirror, hit = arm.hit;
     FINGERS.forEach((fd, i) => {
-      const s = arm.spread[i], curl = lerp(fd.curl, 1, s), [b0, b1, b2] = arm.fingers[i];
-      qa.setFromAxisAngle(Z, lerp(fd.splay[0], fd.splay[1], s) * (1 + 0.5 * hit) * DEG);
-      qb.setFromAxisAngle(X, (lerp(CURL.mcp[0] * curl, CURL.mcp[1], s) + 13 * hit) * DEG);
+      const s = arm.splay[i], c = arm.curl[i], [b0, b1, b2] = arm.fingers[i];
+      qa.setFromAxisAngle(Z, lerp(fd.splay[0], fd.splay[1], s) * (1 + 0.6 * hit) * DEG);
+      qb.setFromAxisAngle(X, (lerp(CURL.mcp[1], CURL.mcp[0] * fd.curl, c) + 20 * hit) * DEG);
       setRotation(b0, qa.multiply(qb), m);
-      flex(b1, lerp(CURL.pip[0] * curl, CURL.pip[1], s) + 9 * hit, m);
-      flex(b2, lerp(CURL.dip[0] * curl, CURL.dip[1], s) + 7 * hit, m);
+      flex(b1, lerp(CURL.pip[1], CURL.pip[0] * fd.curl, c) + 12 * hit, m);
+      flex(b2, lerp(CURL.dip[1], CURL.dip[0] * fd.curl, c) + 9 * hit, m);
     });
-    const s = arm.thumbSpread, T = THUMB;
-    qa.copy(rest).multiply(qb.setFromAxisAngle(Z, (lerp(T.abduct[0], T.abduct[1], s) - 6 * hit) * DEG));
-    qa.multiply(qb.setFromAxisAngle(X, (lerp(T.flex[0][0], T.flex[0][1], s) + 6 * hit) * DEG));
+    const s = arm.thumbOut, c = arm.thumbCurl, T = THUMB;
+    qa.copy(rest).multiply(qb.setFromAxisAngle(Z, (lerp(T.abduct[0], T.abduct[1], s) - 8 * hit) * DEG));
+    qa.multiply(qb.setFromAxisAngle(X, (lerp(T.flex[0][1], T.flex[0][0], c) + 8 * hit) * DEG));
     setRotation(arm.thumb[0], qa, m);
-    flex(arm.thumb[1], lerp(T.flex[1][0], T.flex[1][1], s) + 8 * hit, m);
-    flex(arm.thumb[2], lerp(T.flex[2][0], T.flex[2][1], s) + 6 * hit, m);
-    // the ball squashes the padding flat and shoves the hand back toward the keeper
-    arm.palm.scale.set(1 + 0.07 * hit, 1 + 0.05 * hit, 1 - 0.24 * hit);
-    arm.palm.position.z = 0.03 * hit;
-    arm.palm.rotation.x = 0.16 * hit;
+    flex(arm.thumb[1], lerp(T.flex[1][1], T.flex[1][0], c) + 10 * hit, m);
+    flex(arm.thumb[2], lerp(T.flex[2][1], T.flex[2][0], c) + 8 * hit, m);
+    // the ball squashes the padding flat, snaps the hand back at the wrist and shoves it toward
+    // the keeper; the forearm follows (see findWrist), so the elbow gives too
+    arm.palm.scale.set(1 + 0.09 * hit, 1 + 0.06 * hit, 1 - 0.26 * hit);
+    arm.palm.position.z = 0.085 * hit;
+    arm.palm.rotation.x = 0.42 * hit;
   }
 
-  const bezier = (out, a, b, c, e, t) => {
-    const s = 1 - t;
-    return out.set(0, 0, 0).addScaledVector(a, s * s * s).addScaledVector(b, 3 * s * s * t).addScaledVector(c, 3 * s * t * t).addScaledVector(e, t * t * t);
-  };
-  const bezierTangent = (out, a, b, c, e, t) => {
-    const s = 1 - t;
-    return out.set(0, 0, 0).addScaledVector(a, -s * s).addScaledVector(b, s * s - 2 * s * t).addScaledVector(c, 2 * s * t - t * t).addScaledVector(e, t * t).normalize();
-  };
-
-  // Curve parameter at arc length `len`, from the cumulative length table.
-  function paramAt(len) {
-    let i = 1;
-    while (i < SAMPLES && table[i] < len) i++;
-    const span = table[i] - table[i - 1] || 1;
-    return (i - 1 + clamp01((len - table[i - 1]) / span)) / SAMPLES;
+  // How far along the arm each bone sits (from the wrist) and how big it is: the glove's own scale
+  // at the wrist, easing to the body's scale up the forearm. Returns the arm's full length.
+  function measure(arm) {
+    const hs = arm.hand.scale.y;
+    arm.scale[0] = hs;
+    arm.len[0] = 0;
+    for (let i = 1; i < N; i++) {
+      arm.scale[i] = lerp(hs, armScale, smooth(0.05, 0.2, ARM_R[i]));
+      arm.len[i] = arm.len[i - 1] + (ARM_R[i] - ARM_R[i - 1]) * (arm.scale[i] + arm.scale[i - 1]) / 2;
+    }
+    return arm.len[N - 1];
   }
 
-  // Lay the arm bones along a curve from the wrist to the shoulder. The forearm leaves the glove
-  // within a believable wrist bend of the hand's axis, then sweeps back to the shoulder; the part
-  // next to the wrist keeps its true length and the rest stretches to cover the distance.
-  function solveArm(arm, group) {
-    const hand = arm.hand, scale = hand.scale.y;
-    hand.updateMatrix();
-    wrist.set(0, WRIST_Y, 0).applyMatrix4(hand.matrix);
+  // The wrist joint in the gloves' group space. It rides on the palm, which recoils on impact.
+  function findWrist(arm) {
+    arm.hand.updateMatrix();
+    return arm.wrist.set(0, WRIST_Y, 0).applyQuaternion(arm.palm.quaternion).add(arm.palm.position).applyMatrix4(arm.hand.matrix);
+  }
+
+  // Two-bone IK from arm.shoulder to arm.wrist with the elbow pushed toward arm.pole, then the arm
+  // bones are laid along forearm and upper arm at their true distances, rounding the elbow a
+  // little. Nothing stretches unless the shoulder is out of reach (the caller keeps it in reach).
+  function solveArm(arm) {
+    const hand = arm.hand, wrist = arm.wrist, total = arm.len[N - 1];
     hy.set(0, 1, 0).applyQuaternion(hand.quaternion);
     hz.set(0, 0, 1).applyQuaternion(hand.quaternion);
-    group.worldToLocal(shoulder.copy(arm.shoulder));
-    d.subVectors(shoulder, wrist);
-    const dist = Math.max(d.length(), 0.05);
+    d.subVectors(arm.shoulder, wrist);
+    let dist = d.length();
+    if (dist < 1e-4) { d.set(0, -1, 0); dist = 1e-4; }
     d.divideScalar(dist);
-
-    f.copy(hy).negate();
-    const bend = Math.min(f.angleTo(d) * 0.85, MAX_WRIST_BEND);
-    axis.crossVectors(f, d);
-    if (axis.lengthSq() < 1e-8) axis.copy(hz);
-    f.applyAxisAngle(axis.normalize(), bend);
-    p1.copy(wrist).addScaledVector(f, Math.min(0.26 * scale, dist * 0.4));
-    p2.copy(shoulder).addScaledVector(d, -dist * 0.35);
-
-    table[0] = 0;
-    yPrev.copy(wrist);
-    for (let i = 1; i <= SAMPLES; i++) {
-      bezier(pos, wrist, p1, p2, shoulder, i / SAMPLES);
-      table[i] = table[i - 1] + pos.distanceTo(yPrev);
-      yPrev.copy(pos);
-    }
-    const total = table[SAMPLES], near = Math.min(ARM_NEAR * scale, total * 0.5);
+    const stretch = Math.max(1, dist / (total * 0.9995));
+    const fore = arm.len[ELBOW] * stretch, upper = total * stretch - fore;
+    const reach = Math.max(dist, Math.abs(upper - fore) + 0.02);
+    const along = (fore * fore + reach * reach - upper * upper) / (2 * reach);
+    const out = Math.sqrt(Math.max(0, fore * fore - along * along));
+    perp.copy(arm.pole).addScaledVector(d, -arm.pole.dot(d));
+    if (perp.lengthSq() < 1e-8) perp.copy(hz).addScaledVector(d, -hz.dot(d));
+    perp.normalize();
+    arm.elbow.copy(wrist).addScaledVector(d, along).addScaledVector(perp, out);
+    f.subVectors(arm.elbow, wrist).normalize();
+    g.subVectors(arm.shoulder, arm.elbow).normalize();
+    const round = Math.min(ELBOW_ROUND * armScale, fore * 0.4);
 
     arm.armBones.forEach((bone, i) => {
-      const r = ARM_R[i];
-      const len = r <= ARM_NEAR ? near * r / ARM_NEAR : near + (total - near) * (r - ARM_NEAR) / (ARM_LEN - ARM_NEAR);
-      const t = paramAt(len);
-      bezier(bone.position, wrist, p1, p2, shoulder, t);
-      bezierTangent(tan, wrist, p1, p2, shoulder, t);
+      const L = arm.len[i] * stretch;
+      if (L <= fore - round) { bone.position.copy(wrist).addScaledVector(f, L); tan.copy(f); }
+      else if (L >= fore + round) { bone.position.copy(arm.elbow).addScaledVector(g, L - fore); tan.copy(g); }
+      else {
+        const t = (L - fore + round) / (2 * round), s = 1 - t;
+        bone.position.copy(arm.elbow).addScaledVector(f, -round * s * s).addScaledVector(g, round * t * t);
+        tan.copy(f).lerp(g, t).normalize();
+      }
       yNow.copy(tan).negate();                    // bone +Y points back toward the hand
       if (i === 0) {
         zAxis.copy(hz).addScaledVector(yNow, -hz.dot(yNow));
-        if (zAxis.lengthSq() < 1e-6) zAxis.crossVectors(X, yNow);
+        if (zAxis.lengthSq() < 0.02) zAxis.copy(hy).negate().addScaledVector(yNow, hy.dot(yNow));
         zAxis.normalize();
         xAxis.crossVectors(yNow, zAxis);
         qFrame.setFromRotationMatrix(basis.makeBasis(xAxis, yNow, zAxis));
@@ -735,12 +545,76 @@ function makeAnimator(THREE) {
         qFrame.premultiply(qStep.setFromUnitVectors(yPrev, yNow));   // carry the frame along without twisting
       }
       yPrev.copy(yNow);
-      bone.quaternion.copy(qFrame);
-      bone.scale.setScalar(lerp(scale, 1, smooth(0.08, 0.3, r)));
+      // the wristband eases from the forearm's line toward the hand's, so the wrist bends over a
+      // few centimetres instead of creasing
+      const soften = 0.45 * (1 - smooth(0, 0.075, ARM_R[i]));
+      if (soften > 0.001) bone.quaternion.copy(qFrame).slerp(hand.quaternion, soften);
+      else bone.quaternion.copy(qFrame);
+      bone.scale.set(arm.scale[i], arm.scale[i] * stretch, arm.scale[i]);
     });
   }
 
-  return { advance, poseHand, solveArm };
+  return { advance, poseHand, measure, findWrist, solveArm };
+}
+
+// A burst of spray off the wet latex when the ball hits: a few dozen additive specks that fly
+// out across the palm and fall. One draw call, nothing while idle.
+function makeSpray(THREE) {
+  const N = 48, pos = new Float32Array(N * 3), col = new Float32Array(N * 3), vel = new Float32Array(N * 3), life = new Float32Array(N), span = new Float32Array(N);
+  const dot = new Uint8Array(16 * 16 * 4);
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    const a = clamp01(1 - Math.hypot(x - 7.5, y - 7.5) / 7.5);
+    dot.set([255, 255, 255, Math.round(255 * a * a)], (y * 16 + x) * 4);
+  }
+  const map = new THREE.DataTexture(dot, 16, 16, THREE.RGBAFormat);
+  map.magFilter = map.minFilter = THREE.LinearFilter;
+  map.needsUpdate = true;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const points = new THREE.Points(geometry, new THREE.PointsMaterial({
+    size: 0.07, map, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
+  }));
+  points.frustumCulled = false;
+  points.visible = false;
+  points.renderOrder = 30;
+  let next = 0, alive = 0;
+  const v = new THREE.Vector3(), ax = new THREE.Vector3(), ay = new THREE.Vector3(), az = new THREE.Vector3();
+
+  // origin: palm centre; quat: the hand's orientation (palm faces its -Z); all in the group's space
+  function burst(origin, quat, strength) {
+    ax.set(1, 0, 0).applyQuaternion(quat); ay.set(0, 1, 0).applyQuaternion(quat); az.set(0, 0, 1).applyQuaternion(quat);
+    const count = Math.round(10 + 18 * strength);
+    for (let k = 0; k < count; k++) {
+      const i = next; next = (next + 1) % N;
+      const a = Math.random() * Math.PI * 2, r = 0.02 + 0.05 * Math.random(), speed = (1.2 + 2.8 * Math.random()) * (0.5 + 0.5 * strength);
+      v.copy(ax).multiplyScalar(Math.cos(a)).addScaledVector(ay, Math.sin(a));
+      pos.set([origin.x + v.x * r - az.x * 0.03, origin.y + v.y * r - az.y * 0.03, origin.z + v.z * r - az.z * 0.03], i * 3);
+      v.multiplyScalar(speed).addScaledVector(az, -0.6 + 1.6 * Math.random());      // out across the palm, a little back at the keeper
+      vel.set([v.x, v.y + 0.6, v.z], i * 3);
+      life[i] = span[i] = 0.16 + 0.2 * Math.random();
+    }
+    alive = Math.max(alive, 0.4);
+    points.visible = true;
+  }
+
+  function update(dt) {
+    if (!points.visible) return;
+    alive -= dt;
+    for (let i = 0; i < N; i++) {
+      if (life[i] <= 0) { col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = 0; continue; }
+      life[i] -= dt;
+      const drag = Math.exp(-4 * dt);
+      vel[i * 3] *= drag; vel[i * 3 + 1] = vel[i * 3 + 1] * drag - 7 * dt; vel[i * 3 + 2] *= drag;
+      for (let k = 0; k < 3; k++) pos[i * 3 + k] += vel[i * 3 + k] * dt;
+      const c = 0.7 * clamp01(life[i] / span[i]);
+      col[i * 3] = c; col[i * 3 + 1] = c; col[i * 3 + 2] = c * 1.05;
+    }
+    geometry.attributes.position.needsUpdate = geometry.attributes.color.needsUpdate = true;
+    if (alive <= 0) points.visible = false;
+  }
+
+  return { points, burst, update };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -748,7 +622,7 @@ function makeAnimator(THREE) {
 // ---------------------------------------------------------------------------------------------
 
 export async function createGloves(ctx) {
-  const { THREE, renderer } = ctx;
+  const { THREE, renderer, camera } = ctx;
   const group = new THREE.Group();
   group.name = 'gloves';
 
@@ -759,8 +633,8 @@ export async function createGloves(ctx) {
     right: makeArm(THREE, mirrorGeometry(leftGeometry), material, -1),
   };
   const both = [arms.left, arms.right];
-  const anim = makeAnimator(THREE);
-  let spread = 0.3;
+  const body = createBody(THREE, renderer);
+  const anim = makeAnimator(THREE, body.scale);
 
   // Bind each skin in its rest pose (hand at the group origin, arm hanging straight down -Y).
   for (const arm of both) {
@@ -768,14 +642,52 @@ export async function createGloves(ctx) {
     group.updateMatrixWorld(true);
     arm.mesh.bind(new THREE.Skeleton(arm.bones));
   }
+  body.addTo(group);
+  const spray = makeSpray(THREE);
+  group.add(spray.points);
 
-  function setShoulders(l, r) {
-    arms.left.shoulder.copy(l);
-    arms.right.shoulder.copy(r);
+  // where the game wants the body (world space): chest = midpoint between the shoulder joints
+  const want = { chest: new THREE.Vector3(0, 0.8, 0.05), quat: new THREE.Quaternion() };
+  const chest = new THREE.Vector3(), reachTo = new THREE.Vector3(), sL = new THREE.Vector3(), sR = new THREE.Vector3();
+  const bx = new THREE.Vector3(), by = new THREE.Vector3(), bz = new THREE.Vector3(), basis = new THREE.Matrix4();
+  // (the modelling preview passes its query string: keep him solid there unless it asks for ghost=1)
+  const view = { on: true, watch: 0, fade: !(ctx.query && !ctx.query.get('ghost')), solid: 1, spot: new THREE.Vector3(), p: new THREE.Vector3() };
+
+  /** Put the keeper's body somewhere: chest is the point midway between his shoulder joints, quat
+   *  turns the rib cage from its rest pose (spine up +Y, facing -Z, his right +X). World space. */
+  function setBody(chestPoint, quat) {
+    want.chest.copy(chestPoint);
+    want.quat.copy(quat);
   }
 
+  /** Older way to place the body: just the two shoulder joints. He stays as upright as they allow. */
+  function setShoulders(l, r) {
+    want.chest.addVectors(l, r).multiplyScalar(0.5);
+    bx.subVectors(r, l);
+    if (bx.lengthSq() < 1e-8) bx.set(1, 0, 0);
+    bx.normalize();
+    by.set(0, 1, 0).addScaledVector(bx, -bx.y);
+    if (by.lengthSq() < 1e-6) by.set(0, 0, -1);
+    by.normalize();
+    bz.crossVectors(bx, by);
+    want.quat.setFromRotationMatrix(basis.makeBasis(bx, by, bz));
+  }
+
+  /** Shape one hand ('left' | 'right' | 'both'). Any of: splay 0..1 (fingers together .. fanned),
+   *  curl 0..2.2 (0 flat and stiff, 1 relaxed, 2 cupped round a ball), thumb 0..1.4 (tucked .. wide). */
+  function setShape(side, shape) {
+    for (const arm of both) {
+      if (side !== 'both' && arms[side] !== arm) continue;
+      if (shape.splay !== undefined) arm.want.splay = clamp01(shape.splay);
+      if (shape.curl !== undefined) arm.want.curl = Math.min(2.2, Math.max(0, shape.curl));
+      if (shape.thumb !== undefined) arm.want.thumb = Math.min(1.4, Math.max(0, shape.thumb));
+    }
+  }
+
+  /** One number for both hands: 0 relaxed .. 1 fingers splayed stiff. */
   function setSpread(v) {
-    spread = clamp01(v);
+    v = clamp01(v);
+    setShape('both', { splay: v, curl: 1 - v, thumb: v });
   }
 
   function impact(side, strength) {
@@ -783,25 +695,79 @@ export async function createGloves(ctx) {
       if (side !== 'both' && arms[side] !== arm) continue;
       arm.hit = Math.max(arm.hit, clamp01(strength));
       arm.hitVel = 0;
+      spray.burst(arm.hand.position, arm.hand.quaternion, clamp01(strength));
     }
   }
 
   function update(dt) {
     group.updateWorldMatrix(true, false);
     for (const arm of both) {
-      anim.advance(arm, spread, dt);
+      anim.advance(arm, dt);
       anim.poseHand(arm);
-      anim.solveArm(arm, group);
+      anim.measure(arm);
+      anim.findWrist(arm);
     }
+    // the body goes where it was asked, then as much nearer the hands as their reach demands,
+    // so the arms are never longer than arms
+    group.worldToLocal(chest.copy(want.chest));
+    for (let pass = 0; pass < 8; pass++) {
+      for (const arm of both) {
+        body.shouldersFor(chest, want.quat, sL, sR);
+        reachTo.subVectors(arm.wrist, arm === arms.left ? sL : sR);
+        const len = reachTo.length(), max = arm.len[arm.len.length - 1] * MAX_REACH;
+        if (len > max) chest.addScaledVector(reachTo, (len - max) / len);
+      }
+    }
+    body.pose(chest, want.quat, dt, -group.position.y);
+    for (const arm of both) {
+      arm.shoulder.copy(arm === arms.left ? body.shoulder.left : body.shoulder.right);
+      arm.pole.set(-arm.mirror * ELBOW_POLE[0], ELBOW_POLE[1], ELBOW_POLE[2]).applyQuaternion(want.quat);
+      anim.solveArm(arm);
+    }
+    spray.update(dt);
+    seeThrough(dt);
   }
 
-  // Jump straight to the settled pose (no easing, no impact wobble).
+  // The camera sits behind the keeper, so his back can hide the taker and the ball. Whenever his
+  // body comes between the camera and the penalty spot, and whenever a ball is on its way
+  // (setBallWatch), it turns see-through; the gloves and arms stay solid. Otherwise it is solid.
+  function seeThrough(dt) {
+    let solid = 1;
+    if (camera && view.on && view.fade) {
+      camera.updateMatrixWorld();
+      view.spot.set(0, 0.6, PITCH.spotZ).project(camera);
+      let cover = view.watch;
+      for (const bone of body.watch) {
+        bone.getWorldPosition(view.p).project(camera);
+        if (view.p.z > 1) continue;
+        cover = Math.max(cover, smooth(0.34, 0.15, Math.abs(view.p.x - view.spot.x)) * smooth(-0.34, -0.06, view.p.y - view.spot.y));
+      }
+      solid = 1 - (1 - GHOST) * cover;
+    }
+    view.solid = dt > 0 ? view.solid + (solid - view.solid) * (1 - Math.exp(-dt / 0.1)) : solid;
+    body.setOpacity(view.on ? view.solid : 0);
+  }
+
+  /** 0..1: how much a ball in flight needs the view kept clear (1 = the body goes see-through). */
+  function setBallWatch(v) {
+    view.watch = clamp01(v);
+  }
+
+  /** Show or hide the body (the arms then end at the shoulders). */
+  function setBodyVisible(on) {
+    view.on = !!on;
+  }
+
+  // Jump straight to the settled pose (no easing, no impact wobble, feet under the body).
   function settle() {
     for (const arm of both) {
-      arm.spread.fill(spread);
-      arm.thumbSpread = spread;
+      arm.splay.fill(arm.want.splay);
+      arm.curl.fill(arm.want.curl);
+      arm.thumbOut = arm.want.thumb;
+      arm.thumbCurl = arm.want.curl;
       arm.hit = arm.hitVel = 0;
     }
+    body.reset();
     update(0);
   }
 
@@ -817,18 +783,23 @@ export async function createGloves(ctx) {
     arm.hand.quaternion.copy(qz).multiply(qx).multiply(qy);
   }
 
-  function shouldersAt(x, y, z) {
-    setShoulders(new THREE.Vector3(-x, y, z), new THREE.Vector3(x, y, z));
+  // Body for the preview drives: chest point, lean to his right and forward pitch in degrees.
+  function bodyAt(x, y, z, lean, pitch) {
+    qz.setFromAxisAngle(new THREE.Vector3(0, 0, 1), -lean * DEG);
+    qx.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -pitch * DEG);
+    setBody(new THREE.Vector3(x, y, z), qz.multiply(qx));
   }
 
+  // Poses for tools/preview.html?mod=gloves&drive=... (the game poses the keeper itself, see pose.js;
+  // tools/arms.html shows that).
   const debug = {
     // ready stance: hands up in front of the chest, palms to the ball
     // (preview extras: &spread=0..1 overrides the finger spread, &hit=0..1 fires an impact, &scale=1.4 sizes the hands)
     pose(c) {
       const q = c && c.query;
-      shouldersAt(0.24, KEEPER.eyeHeight - 0.25, KEEPER.camZ - 0.05);
-      place(arms.left, -0.28, 1.25, 10, 14, 10);
-      place(arms.right, 0.28, 1.25, 10, 14, 10);
+      bodyAt(0, 0.8, 0.02, 0, 22);
+      place(arms.left, -0.24, 1.25, 10, 14, 10);
+      place(arms.right, 0.24, 1.25, 10, 14, 10);
       setSpread(q && q.get('spread') !== null ? +q.get('spread') : 0.35);
       if (q && q.get('scale')) both.forEach(arm => arm.hand.scale.setScalar(+q.get('scale')));
       settle();
@@ -836,22 +807,26 @@ export async function createGloves(ctx) {
     },
     // full stretch to the top right corner, fingers splayed
     reach() {
-      shouldersAt(0.24, KEEPER.eyeHeight - 0.25, KEEPER.camZ - 0.05);
-      place(arms.left, 1.12, 2.02, -62, 4, 6);
-      place(arms.right, 1.5, 2.2, 48, 4, 0);
+      bodyAt(0.93, 2.0, -0.25, 62, 2);
+      place(arms.left, 1.46, 2.35, -58, 0, 12);
+      place(arms.right, 1.54, 2.19, 72, 0, 4);
       setSpread(1);
       settle();
     },
     // low diving save to the keeper's left: fingers down and out, top hand over the ball
     low() {
-      shouldersAt(0.24, KEEPER.eyeHeight - 0.25, KEEPER.camZ - 0.05);
-      place(arms.left, -0.8, 0.5, 115, 15, 0);
-      place(arms.right, -0.72, 0.69, -118, 15, 0);
+      bodyAt(-0.27, 0.46, -0.25, -80, 8);
+      place(arms.left, -0.83, 0.30, 122, 8, 4);
+      place(arms.right, -0.87, 0.46, -108, 8, 12);
       setSpread(0.85);
       settle();
     },
   };
 
+  debug.arms = arms;       // internals, for the dev tools
   debug.pose();
-  return { group, left: arms.left.hand, right: arms.right.hand, setShoulders, setSpread, impact, update, debug };
+  return {
+    group, left: arms.left.hand, right: arms.right.hand,
+    setBody, setBodyVisible, setBallWatch, setShoulders, setShape, setSpread, impact, update, debug,
+  };
 }

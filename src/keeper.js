@@ -2,6 +2,7 @@
 // leans, drops and rolls with them so a wide reach feels like a dive.
 import * as THREE from 'three';
 import { KEEPER } from './world.js';
+import { createPose } from './pose.js';
 
 const READY_Y = 1.25;            // glove height when the pointer is at the middle of the screen
 const MAX_SPEED = 9.5;           // m/s: how fast a keeper's hands can travel
@@ -29,13 +30,11 @@ export function createKeeper(camera, gloves, dom) {
   const centre = target.clone();                  // midpoint between the hands
   const vel = { x: 0, y: 0 };
   const camPos = new THREE.Vector3(0, KEEPER.eyeHeight, KEEPER.camZ), camVel = { x: 0, y: 0 };
-  const look = new THREE.Vector3(), shoulderL = new THREE.Vector3(), shoulderR = new THREE.Vector3();
-  const qRoll = new THREE.Quaternion(), zAxis = new THREE.Vector3(0, 0, 1), tmp = new THREE.Vector3();
-  const qTiltL = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.24, 0.17, 0, 'YXZ'));
-  const qTiltR = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.24, -0.17, 0, 'YXZ'));
+  const look = new THREE.Vector3();
+  const pose = createPose({ gloveZ: KEEPER.gloveZ });
   const keys = new Set();
   if (gloves) { gloves.left.scale.setScalar(GLOVE_SCALE); gloves.right.scale.setScalar(GLOVE_SCALE); }
-  let enabled = false, closing = 0, shake = 0, time = 0, auto = null, roll = 0;
+  let enabled = false, closing = 0, watching = 0, shake = 0, time = 0, auto = null, roll = 0;
   const hand = { left: new THREE.Vector3(), right: new THREE.Vector3() };
 
   function onMove(e) {
@@ -85,29 +84,23 @@ export function createKeeper(camera, gloves, dom) {
     camera.lookAt(look);
     camera.rotateZ(roll);
 
-    // hands: side by side, closing together as the ball arrives
+    // hands: side by side, closing together as the ball arrives; pose.js dresses them (ready, catch,
+    // scoop, dive, tip-over) and says where the body behind them is
     const want = ballInfo && ballInfo.arriving ? 1 : 0;
     closing += (want - closing) * (1 - Math.exp(-dt / 0.09));
-    const gap = THREE.MathUtils.lerp(0.22, 0.125, closing);
-    // fingers point away from the chest: up for high balls, out for wide ones, down for low ones
-    const chestX = camPos.x, chestY = camPos.y - 0.5;
-    const ang = Math.atan2(-(centre.x - chestX), Math.max(-0.6, centre.y - chestY) + 0.35);
-    qRoll.setFromAxisAngle(zAxis, ang);
-    tmp.set(gap, 0, 0).applyQuaternion(qRoll);
-    hand.left.set(centre.x - tmp.x, centre.y - tmp.y, KEEPER.gloveZ);
-    hand.right.set(centre.x + tmp.x, centre.y + tmp.y, KEEPER.gloveZ);
+    const p = pose.update(dt, centre, vel, closing, ballInfo ? ballInfo.speed : undefined);
+    hand.left.copy(p.left.pos); hand.right.copy(p.right.pos);
     if (gloves) {
       gloves.left.position.copy(hand.left); gloves.right.position.copy(hand.right);
-      // fingers lean a little outward and tip away from you; palms turn slightly inward
-      gloves.left.quaternion.setFromAxisAngle(zAxis, ang + 0.17 * (1 - closing)).multiply(qTiltL);
-      gloves.right.quaternion.setFromAxisAngle(zAxis, ang - 0.17 * (1 - closing)).multiply(qTiltR);
-      const speed = Math.hypot(vel.x, vel.y);
-      gloves.setSpread(THREE.MathUtils.clamp(0.25 + speed / 6 + closing * 0.5, 0, 1));
-      // the arms rise from below the hands rather than slanting across the view
-      const lead = (centre.x - camPos.x) * 0.7, drop = -0.8 + Math.min(0, centre.y - camPos.y) * 0.5;
-      shoulderL.set(-0.26 + lead, drop, -0.6).applyAxisAngle(zAxis, roll).add(camera.position);
-      shoulderR.set(0.26 + lead, drop, -0.6).applyAxisAngle(zAxis, roll).add(camera.position);
-      gloves.setShoulders(shoulderL, shoulderR);
+      gloves.left.quaternion.copy(p.left.quat); gloves.right.quaternion.copy(p.right.quat);
+      if (gloves.setShape) { gloves.setShape('left', p.left.shape); gloves.setShape('right', p.right.shape); }
+      else gloves.setSpread(THREE.MathUtils.clamp((p.left.shape.splay + p.right.shape.splay) / 2, 0, 1));
+      if (gloves.setBody) gloves.setBody(p.chest, p.bodyQuat);
+      else gloves.setShoulders(p.shoulderL, p.shoulderR);
+      // his body turns see-through while a ball is on its way, so it never hides the ball from you
+      // (ballInfo.flight, if the game passes it, covers the whole flight; arriving only the last few metres)
+      watching += ((ballInfo && (ballInfo.flight || ballInfo.arriving) ? 1 : 0) - watching) * (1 - Math.exp(-dt / 0.08));
+      if (gloves.setBallWatch) gloves.setBallWatch(watching);
     }
   }
 
