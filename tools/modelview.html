@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Model viewer (dev tool)</title>
+<style>html,body{margin:0;height:100%;background:#222;color:#ccc;font:12px monospace}canvas{display:block}#info{position:fixed;left:6px;top:6px;white-space:pre}</style>
+<div id="info"></div>
+<script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script>
+<script type="module">
+// Dev tool: ?m=<path to glb>&a=<animation index>&t=<seconds into the clip>&yaw=<deg>
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+const Q = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x30343c);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+const sun = new THREE.DirectionalLight(0xffffff, 2); sun.position.set(2, 4, 3); scene.add(sun);
+const cam = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 100);
+const gltf = await new GLTFLoader().loadAsync(Q.get('m'));
+const root = gltf.scene; scene.add(root);
+root.rotation.y = THREE.MathUtils.degToRad(+(Q.get('yaw') || 0));
+const box = new THREE.Box3().setFromObject(root), size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+cam.position.set(c.x, c.y, c.z + size.y * 1.9); cam.lookAt(c);
+const bones = []; root.traverse(o => { if (o.isBone) bones.push(o.name); });
+const meshes = []; root.traverse(o => { if (o.isMesh) meshes.push(o.name + ' [' + (o.material.name || '?') + ']' + (o.isSkinnedMesh ? ' skinned' : '')); });
+document.getElementById('info').textContent =
+  'height ' + size.y.toFixed(2) + '\nclips: ' + gltf.animations.map((a, i) => i + ':' + a.name + '(' + a.duration.toFixed(2) + 's)').join(', ') +
+  '\nmeshes: ' + meshes.join(', ') + '\nbones(' + bones.length + '): ' + bones.slice(0, 70).join(' ');
+if (Q.get('a') != null && gltf.animations[+Q.get('a')]) {
+  const mixer = new THREE.AnimationMixer(root);
+  mixer.clipAction(gltf.animations[+Q.get('a')]).play();
+  mixer.update(+(Q.get('t') || 0));
+}
+renderer.render(scene, cam);
+window.__ready = true;
+</script>

@@ -1,0 +1,96 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Taker contact sheet (dev tool)</title>
+<style>html,body{margin:0;background:#000;color:#9fb;font:12px monospace}canvas{display:block}</style>
+<canvas id="sheet"></canvas>
+<script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script>
+<script type="module">
+/* Dev tool for src/taker.js: renders the taker at several moments into one tiled picture.
+   Query:
+     times=0,0.5,1.7      moments (seconds after startRunUp) to capture, ascending
+     cols=4  tw=480 th=300  tile layout
+     cam / look / fov      as in preview.html (default: the keeper's eye)
+     follow=1              cam and look are offsets from the taker's root instead of world positions
+     dur ax ay pw foot     startRunUp arguments (defaults 1.7, 0.6, 0.5, 0.8, right)
+     style disguise        more startRunUp arguments: normal|stutter|walk|sprint, 0..1
+     taker=21              dress and place him as this shirt number from the squad in src/shots.js (sets foot and mark)
+     squad=1               one tile per squad member standing on his mark instead of moments of one run-up
+     react=goal|saved  rt=2.4   call react() at this time
+     pre=0.5               seconds of standing ready before the run-up starts
+     ball=0                hide the marker ball (it sits on the spot and flies off at contact)
+     run=0                 stay in the ready stance (times are then seconds of idling) */
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { KEEPER, PITCH, BALL, GOAL } from '../src/world.js';
+import { createTaker } from '../src/taker.js';
+import { SQUAD } from '../src/shots.js';
+
+const Q = new URLSearchParams(location.search);
+const num = (k, d) => (Q.get(k) != null ? +Q.get(k) : d);
+const vec = (s, d) => s ? new THREE.Vector3(...s.split(',').map(Number)) : d;
+const times = (Q.get('times') || '0,0.4,0.8,1.1,1.3,1.45,1.55,1.62,1.7,1.78,1.9,2.1,2.5,3.0').split(',').map(Number);
+const cols = num('cols', 4), tw = num('tw', 480), th = num('th', 300), rows = Math.ceil(times.length / cols);
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(tw, th);
+renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x05070d);
+const env = await new RGBELoader().loadAsync('../assets/env/night.hdr');
+env.mapping = THREE.EquirectangularReflectionMapping; scene.environment = env; scene.environmentIntensity = 0.6;
+const camera = new THREE.PerspectiveCamera(num('fov', 75), tw / th, 0.05, 600);
+const camP = vec(Q.get('cam'), new THREE.Vector3(0, KEEPER.eyeHeight, KEEPER.camZ)), camL = vec(Q.get('look'), new THREE.Vector3(0, 1.0, PITCH.spotZ));
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0x2f7d3c, roughness: 0.95 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const grid = new THREE.GridHelper(20, 40, 0x1f5c2c, 0x286b34); grid.position.set(0, 0.004, PITCH.spotZ); if (Q.get('grid')) scene.add(grid);
+for (const x of [-30, 30]) {
+  const l = new THREE.DirectionalLight(0xf2f6ff, 2.2); l.position.set(x, 38, -4); l.target.position.set(0, 0, -8);
+  l.castShadow = true; l.shadow.mapSize.set(2048, 2048);
+  Object.assign(l.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14, near: 1, far: 120 });
+  scene.add(l, l.target);
+}
+scene.add(new THREE.HemisphereLight(0x8fa4c8, 0x1d3a22, 0.35));
+const ball = new THREE.Mesh(new THREE.SphereGeometry(BALL.radius, 20, 14), new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.5 }));
+ball.position.set(0, BALL.radius, PITCH.spotZ); ball.castShadow = true; if (Q.get('ball') !== '0') scene.add(ball);
+
+const ctx = { THREE, renderer, scene, camera, gltfLoader: new GLTFLoader(), textureLoader: new THREE.TextureLoader(), assets: '../assets/', query: Q };
+const tk = await createTaker(ctx); scene.add(tk.group);
+const who = SQUAD.find(p => String(p.number) === Q.get('taker'));
+const o = { duration: num('dur', 1.7), aimX: num('ax', 0.6), aimY: num('ay', 0.5), power: num('pw', 0.8), foot: Q.get('foot') || (who ? who.foot : 'right'),
+  style: Q.get('style') || (who ? who.run.style : 'normal'), disguise: num('disguise', 0) };
+if (who) tk.setTaker(who);
+tk.reset({ foot: o.foot });
+const dt = 1 / 120;
+for (let t = 0; t < num('pre', 0.5); t += dt) tk.update(dt);
+if (Q.get('run') !== '0') tk.startRunUp(o);
+const sheet = document.getElementById('sheet'); sheet.width = cols * tw; sheet.height = rows * th;
+const g = sheet.getContext('2d'); g.font = '14px monospace';
+if (Q.get('squad')) {
+  sheet.width = SQUAD.length * tw; sheet.height = th; g.font = '14px monospace';
+  SQUAD.forEach((p, i) => {
+    tk.setTaker(p); tk.reset(); for (let k = 0; k < 40; k++) tk.update(dt);
+    if (Q.get('follow')) { camera.position.copy(tk.group.position).add(camP); camera.lookAt(tk.group.position.clone().add(camL)); }
+    else { camera.position.copy(camP); camera.lookAt(camL); }
+    renderer.render(scene, camera); g.drawImage(renderer.domElement, i * tw, 0);
+    g.fillStyle = '#fff'; g.fillText(p.label + ' (' + p.foot + ', ' + p.run.style + ')', i * tw + 6, 16);
+  });
+  times.length = 0;
+}
+let n = 0, reacted = false; const rt = num('rt', 2.4), target = new THREE.Vector3(o.aimX * GOAL.halfWidth * 0.9, 0.25 + o.aimY * 1.9, 0);
+times.forEach((T, i) => {
+  while ((n + 0.5) * dt < T) {
+    n++; const t = n * dt;
+    if (Q.get('react') && !reacted && t >= rt) { reacted = true; tk.react(Q.get('react')); }
+    tk.update(dt);
+    if (t > o.duration && Q.get('run') !== '0') { const u = Math.min(1, (t - o.duration) / 0.55); ball.position.set(target.x * u, BALL.radius + (target.y - BALL.radius) * u, PITCH.spotZ * (1 - u)); ball.visible = u < 1; }
+  }
+  if (Q.get('follow')) { camera.position.copy(tk.group.position).add(camP); camera.lookAt(tk.group.position.clone().add(camL)); }
+  else { camera.position.copy(camP); camera.lookAt(camL); }
+  renderer.render(scene, camera);
+  const x = (i % cols) * tw, y = Math.floor(i / cols) * th;
+  g.drawImage(renderer.domElement, x, y);
+  g.fillStyle = '#fff'; g.fillText('t=' + T.toFixed(3) + ' ' + tk.getState() + (i === 0 && who ? '  ' + who.label + ' / ' + o.style : ''), x + 6, y + 16);
+});
+const info = document.createElement('div'); info.id = 'info'; info.textContent = 'draw calls ' + renderer.info.render.calls + ' tris ' + renderer.info.render.triangles; document.body.appendChild(info);
+window.__ready = true;
+</script>

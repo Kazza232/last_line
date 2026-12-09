@@ -1,0 +1,80 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Part preview (dev tool)</title>
+<style>html,body{margin:0;height:100%;background:#000;color:#9fb;font:12px monospace;overflow:hidden}canvas{display:block}#info{position:fixed;left:6px;top:6px;white-space:pre;text-shadow:0 0 3px #000}</style>
+<div id="info"></div>
+<script type="importmap">{"imports":{"three":"../vendor/three/three.module.js","three/addons/":"../vendor/three/addons/"}}</script>
+<script type="module">
+/* Dev tool: renders one module on its own so it can be screenshotted.
+   Query:
+     mod=taker            loads ../src/taker.js and calls its exported create function (first export named create*)
+     cam=x,y,z            camera position        (default: the keeper's eye)
+     look=x,y,z           camera look-at target  (default: the penalty spot)
+     fov=75               vertical field of view
+     t=2.5                advance the simulation this many seconds (fixed 1/60 steps) before the picture
+     neutral=1            add a plain lit ground + key light (use for parts that bring no lights of their own)
+     drive=name           calls part.debug[name](ctx) once after creation, if the part exposes it
+   Anything else in the query is passed to the part as ctx.query. */
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { KEEPER, PITCH } from '../src/world.js';
+
+const Q = new URLSearchParams(location.search);
+const vec = (s, d) => s ? new THREE.Vector3(...s.split(',').map(Number)) : d;
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(1);
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05070d);
+const env = await new RGBELoader().loadAsync('../assets/env/night.hdr');
+env.mapping = THREE.EquirectangularReflectionMapping;
+scene.environment = env;                 // dim night-sky image lighting, same as the game
+scene.environmentIntensity = 0.6;
+
+const camera = new THREE.PerspectiveCamera(+(Q.get('fov') || 75), innerWidth / innerHeight, 0.05, 600);
+camera.position.copy(vec(Q.get('cam'), new THREE.Vector3(0, KEEPER.eyeHeight, KEEPER.camZ)));
+camera.lookAt(vec(Q.get('look'), new THREE.Vector3(0, 1.0, PITCH.spotZ)));
+
+if (Q.get('neutral')) {
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0x2f7d3c, roughness: 0.95 }));
+  ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+  // roughly what the stadium floodlights do: strong, high, slightly cool white from two sides
+  for (const x of [-30, 30]) {
+    const l = new THREE.DirectionalLight(0xf2f6ff, 2.2); l.position.set(x, 38, -4); l.target.position.set(0, 0, -8);
+    l.castShadow = true; l.shadow.mapSize.set(2048, 2048);
+    Object.assign(l.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14, near: 1, far: 120 });
+    scene.add(l, l.target);
+  }
+  scene.add(new THREE.HemisphereLight(0x8fa4c8, 0x1d3a22, 0.35));
+}
+
+const ctx = { THREE, renderer, scene, camera, gltfLoader: new GLTFLoader(), textureLoader: new THREE.TextureLoader(), assets: '../assets/', query: Q };
+const mod = await import('../src/' + Q.get('mod') + '.js');
+const create = Object.entries(mod).find(([k, v]) => k.startsWith('create') && typeof v === 'function');
+const part = await create[1](ctx);
+if (part.group) scene.add(part.group);
+if (Q.get('drive') && part.debug && part.debug[Q.get('drive')]) part.debug[Q.get('drive')](ctx);
+
+let simT = 0;
+const step = dt => { simT += dt; if (part.update) part.update(dt, simT); };
+for (let t = 0, T = +(Q.get('t') || 0); t < T; t += 1 / 60) step(1 / 60);
+
+let frames = 0, ms = 0, last = performance.now();
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (!Q.get('freeze')) step(dt);
+  const t0 = performance.now();
+  renderer.render(scene, camera);
+  ms += performance.now() - t0; frames++;
+  if (frames === 3) window.__ready = true;
+  document.getElementById('info').textContent = Q.get('mod') + '  t=' + simT.toFixed(2) + '  draw calls ' + renderer.info.render.calls + '  tris ' + renderer.info.render.triangles + '  cpu ms/frame ' + (ms / frames).toFixed(1);
+});
+</script>
